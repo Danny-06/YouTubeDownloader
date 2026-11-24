@@ -34,7 +34,7 @@ from . import engine as E
 
 NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 PEAKS_PER_SEC = 100  # waveform resolution: one peak every 10 ms
-AUDIO_RATE = 44100
+AUDIO_RATE = 48000  # what Windows mixes at (no resampling on the way)
 
 
 def _ffmpeg():
@@ -781,6 +781,8 @@ class WaveOut:
             raise RuntimeError(f"No audio output (waveOut error {res})")
         self.slots = []  # (header, buffer)
         self.max_slots = buffers
+        self.queued = 0  # samples written since opening (or reset)
+        self.silence = False  # SoundOutputs: fill with silence
         self.closed = False
         self.lock = threading.RLock()  # the UI thread pauses / closes while the audio thread writes
 
@@ -799,6 +801,7 @@ class WaveOut:
                     self.winmm.waveOutPrepareHeader(self.handle, ctypes.byref(hdr), size)
                     self.winmm.waveOutWrite(self.handle, ctypes.byref(hdr), size)
                     self.slots.append((hdr, buf))
+                    self.queued += len(data) // (2 * self.channels)
                     return True
             time.sleep(0.005)
         return False
@@ -853,6 +856,7 @@ class WaveOut:
             if not self.closed:
                 self.winmm.waveOutReset(self.handle)
                 self._recycle()
+                self.queued = 0
 
     def close(self):
         with self.lock:
@@ -870,12 +874,14 @@ class WaveOut:
 class SoundOutputs:
     """Sound outputs kept open and playing silence between plays, handed to each Player in turn.
 
-    Sound effects that run per stream (Nahimic, Realtek, Dolby, loudness levelling...) start from scratch on a
-    new stream and sound wrong for about a second; other apps keep one stream open, and so does this. After
-    IDLE_AFTER seconds without wake() the silence pauses (a playing stream keeps Windows from sleeping)."""
+    Sound effects that run per stream (Nahimic, Realtek, Dolby, loudness levelling...) start from scratch when a
+    stream starts and sound wrong for about a second; other apps keep one stream running, and so does this: an
+    output lent to a player is never emptied, paused or restarted for it. Silence plays on until the player's
+    sound is ready and is queued right behind it; when the player stops, what it had queued plays on muted.
+    After IDLE_AFTER seconds without wake() the silence pauses (a playing stream keeps Windows from sleeping)."""
 
     IDLE_AFTER = 120
-    SILENCE = bytes(AUDIO_RATE // 20 * 4)  # 50 ms
+    SILENCE = bytes(AUDIO_RATE // 50 * 4)  # 20 ms; at most a few queued, so a player's sound starts soon after
 
     def __init__(self, count=2):
         self.lock = threading.Lock()
@@ -885,31 +891,34 @@ class SoundOutputs:
         self.warm = True
         try:
             for _ in range(count):
-                self.free.append(WaveOut())
+                w = WaveOut()
+                w.set_volume(0.0)
+                w.silence = True
+                self.free.append(w)
         except Exception:
             pass  # no sound device (or fewer outputs): players open their own or play without sound
-        if self.free:
+        self.all = list(self.free)
+        if self.all:
             threading.Thread(target=self._feed, daemon=True, name="sound-warm").start()
 
-    def _idle(self, w):
-        return not self.closed and self.warm and w not in self.busy
+    def _feeding(self, w):
+        return not self.closed and self.warm and w.silence
 
     def _feed(self):
         while not self.closed:
             with self.lock:
-                idle = [w for w in self.free if self._idle(w)]
-                if self.warm and time.monotonic() - self.last_wake > self.IDLE_AFTER:
+                if self.warm and time.monotonic() - self.last_wake > self.IDLE_AFTER and not self.busy:
                     self.warm = False
                     for w in self.free:
                         w.pause()
-                    idle = []
-            for w in idle:
+                        w.reset()
+            for w in self.all:
                 try:
-                    if w.pending() < 3:
-                        w.write(self.SILENCE, lambda w=w: self._idle(w))
+                    if self._feeding(w) and w.pending() < 3:
+                        w.write(self.SILENCE, lambda w=w: self._feeding(w))
                 except Exception:
                     pass
-            time.sleep(0.02)
+            time.sleep(0.008)
 
     def wake(self):
         """Something happened in the window: keep (or start again) playing silence."""
@@ -921,20 +930,32 @@ class SoundOutputs:
                     w.resume()
 
     def take(self):
-        """An open output, emptied, paused and with its clock at 0, or None when there is none to spare."""
+        """An open output, still playing silence (the player ends it with start()), or None."""
         with self.lock:
             if self.closed or not self.free:
                 return None
             w = self.free.pop(0)
             self.busy.add(w)
             self.last_wake = time.monotonic()
-        w.reset()
-        w.pause()
+            if not self.warm:
+                self.warm = True
+                for f in self.free + [w]:
+                    f.resume()
         return w
 
+    @staticmethod
+    def start(w):
+        """The player's sound comes next: no more silence. Returns where it will start on w's sample clock."""
+        with w.lock:
+            w.silence = False
+            return w.queued
+
     def give(self, w):
-        """Back from a player that stopped: silence again."""
-        w.reset()
+        """Back from a player that stopped: what it queued plays on muted, then silence again."""
+        with w.lock:
+            w.set_volume(0.0)
+            w.resume()  # (if it stopped while waiting for data)
+            w.silence = True
         with self.lock:
             self.busy.discard(w)
             if self.closed:
@@ -942,10 +963,6 @@ class SoundOutputs:
                 return
             self.free.append(w)
             self.last_wake = time.monotonic()
-            if self.warm:
-                w.resume()
-            else:
-                w.pause()
 
     def close(self):
         with self.lock:
@@ -992,16 +1009,22 @@ class Player:
         self._procs = []
         self._outputs = None
         self._released = False  # stop() gave back / closed the sound output
+        self._started = True  # sound goes to the output (a borrowed one: from start(), at sample _base on)
+        self._base = 0
+        self._held = []  # a borrowed output's sound until then
+        self._hold = threading.Lock()
+        self._volume_on = True
         path = audio_path or src.audio
         if path:
             try:
                 self.wave = outputs.take() if outputs is not None else None
                 if self.wave is not None:
                     self._outputs = outputs
+                    self._started = self._volume_on = False  # silence plays on meanwhile, nothing paused
                 else:
                     self.wave = WaveOut()
-                self.wave.set_volume(volume)
-                self.wave.pause()  # update() starts it once there is enough of everything
+                    self.wave.set_volume(volume)
+                    self.wave.pause()  # update() starts it once there is enough of everything
                 self.audio_eof = self.audio_drained = self._wall = False
             except Exception:
                 self.wave = None  # no sound device: play without sound
@@ -1054,11 +1077,26 @@ class Player:
 
     def _audio(self, path):
         args = ["-vn", "-ac", "2", "-ar", str(AUDIO_RATE), "-f", "s16le", "pipe:1"]
+        alive = lambda: self.alive
         try:
             for data in self._pieces(path, args, AUDIO_RATE // 20 * 4, 4, lambda n: n / 4 / AUDIO_RATE):
-                if not self.wave.write(data, lambda: self.alive):
+                with self._hold:
+                    if not self._started:  # a borrowed output: keep it until update() says start
+                        self._held.append(data)
+                        self.written += len(data) // 4
+                        held = True
+                    else:
+                        held = False
+                if held:
+                    while self.alive and not self._started and self.written > AUDIO_RATE * 0.6:
+                        time.sleep(0.005)
+                    continue
+                if not self._flush_held() or not self.wave.write(data, alive):
                     break
                 self.written += len(data) // 4
+            while self.alive and not self._started:  # all of it fit in what was held
+                time.sleep(0.005)
+            self._flush_held()
         except Exception:
             pass
         finally:
@@ -1066,6 +1104,19 @@ class Player:
             while self.alive and self.wave.pending():
                 time.sleep(0.02)
             self.audio_drained = True
+
+    def _flush_held(self):
+        held, self._held = self._held, []
+        for data in held:
+            if not self.wave.write(data, lambda: self.alive):
+                return False
+        return True
+
+    def _played(self):
+        """Samples of this player's sound played so far."""
+        if not self._started:
+            return 0
+        return max(0, self.wave.played() - self._base)
 
     def _video(self):
         w, h = self.size
@@ -1105,6 +1156,10 @@ class Player:
         if not self.alive:
             return
         now = time.perf_counter()
+        if not self._volume_on and self._started and self.wave.played() >= self._base:
+            # a borrowed output: the sound before ours (muted) is over
+            self._volume_on = True
+            self.wave.set_volume(self.volume)
         if not self._wall and self.audio_drained:
             # the sound is over (it is often a little shorter than the picture): go on without it
             self._base_pos, self._base_wall = self.t0 + self.written / AUDIO_RATE, now
@@ -1112,7 +1167,7 @@ class Player:
         need = not self.video_done and self.frames.qsize() < (max(1, int(self.FPS * self.BUFFER)) if self.buffering
                                                               else 1)
         if not self._wall and not self.audio_eof:
-            ahead = (self.written - self.wave.played()) / AUDIO_RATE
+            ahead = (self.written - self._played()) / AUDIO_RATE
             need = need or ahead < (self.AUDIO_BUFFER if self.buffering else 0.005)
         if need == self.buffering:
             return
@@ -1124,12 +1179,16 @@ class Player:
         else:
             self._base_wall = now
             if self.wave is not None:
+                if not self._started:
+                    with self._hold:
+                        self._base = self._outputs.start(self.wave)
+                        self._started = True
                 self.wave.resume()
         self.buffering = need
 
     def set_volume(self, v):
         self.volume = v
-        if self.wave is not None and self.alive:
+        if self.wave is not None and self.alive and self._volume_on:
             try:
                 self.wave.set_volume(v)
             except Exception:
@@ -1138,7 +1197,7 @@ class Player:
     def position(self):
         """Current playback time (the sound card's clock while there is sound)."""
         if not self._wall:
-            pos = self.t0 + self.wave.played() / AUDIO_RATE
+            pos = self.t0 + self._played() / AUDIO_RATE
         elif self.buffering:
             pos = self._base_pos
         else:
