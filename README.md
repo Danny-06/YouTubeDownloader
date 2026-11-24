@@ -1,0 +1,65 @@
+# YouTube Downloader
+
+A Windows app built on [yt-dlp](https://github.com/yt-dlp/yt-dlp). `dist\YouTubeDownloader.exe` has ffmpeg built in. yt-dlp is the separate file `dist\yt-dlp` next to it, so it can be updated or replaced without rebuilding. Copy both files anywhere; nothing else needs installing. If `yt-dlp` is missing, the exe offers to download it.
+
+## Using it
+
+- **Add links:** paste a video, playlist or channel link (several at once works) and press Add or Enter.
+- **Playlists** open a picker window: tick the videos you want, filter by title, Select all / none. Private, deleted and other unavailable videos are counted in the header and listed greyed out. Show *All / Available / Can't download*; each unavailable row has *Copy link* (right-click any row for Copy link / Copy title / Copy channel / Open in browser), and *Copy N unavailable links* copies them all, one per line. A link to a video inside a playlist asks: *Just this video* or *Choose from playlist*.
+- **Queue:** every video gets a card, numbered with its place in the queue (*12 / 459*) and with an icon for what's saved (video with sound, video without sound, audio only), where you can set its own:
+  - file name
+  - mode: Video + audio / Video only (no audio) / Audio only
+  - quality: only the resolutions that video actually has
+  - format:
+    - video: MP4 · H.264 (plays everywhere, up to 1080p), MP4 · Best, MKV · Best, WebM · VP9/AV1
+    - audio: MP3, M4A, Opus, WAV, FLAC
+  - audio language, for videos with dubbed tracks
+  - cover art for audio, so players like VLC show a picture: the video thumbnail with black bars cut off (16:9), also cropped to a square, the original thumbnail as it is, or none. WAV can't hold one.
+  - your own image as the thumbnail: click the card's picture, or right-click the card (for audio, also *Custom image…* in the cover list). It's saved in the file, in MP4 and MKV videos and in every audio type except WAV; WebM can't hold one. JPG, PNG, WebP, AVIF, BMP, GIF and TIFF work; it isn't cropped, and only made smaller when it's over 2000 px.
+  - video info in the file's tags (*Save video info in the file*, on by default, in the Defaults panel): title, artist, date and description, plus `VIDEO_URL`, `ORIGINAL_TITLE`, `CHANNEL`, `CHANNEL_HANDLE` (@name), `CHANNEL_ID` and `CHANNEL_URL`. The same six are also written as text in the comment, which is where a WAV has them (it can't hold custom tags).
+  - **Cut** (✂): a window to choose where the video starts and ends:
+    - frame preview and **Play** with sound, streamed from YouTube without downloading (through a small local relay that asks YouTube for chunks, because YouTube slows down plain streaming) (if a video can't be streamed, a small one, up to 120 MB, is downloaded for the preview; bigger ones get no preview); volume slider (click the speaker to mute). If data runs out it shows *Loading…* and carries on by itself; *Play the start* plays the cut from its start to its end, *Play the end* its last few seconds
+    - a timeline with YouTube's preview images and the audio waveform (silence shows as a flat line)
+    - zoom with the mouse wheel down to single frames, so hour-long videos stay precise; Shift+wheel scrolls, Shift+drag moves a handle finely
+    - exact time boxes (`1:02:15.250`), ←/→ steps a frame (Shift 1 s, Ctrl 10 s), I / O set start / end at the playhead
+    - *Trim silence* finds where the sound starts and ends
+    - *Exact* re-encodes for a frame-exact start; *Fast* skips re-encoding but starts at the previous keyframe. Audio cuts are always exact.
+    - only the kept part ends up in the file; the whole video is downloaded first, then cut
+- **Defaults** (right panel) apply to newly added videos; *Apply to all in queue* copies them onto every card.
+- **Download all** runs the queue one by one. Cancelled downloads resume on Retry. Finished cards get Open / Show in folder. The chain button copies a video's link whatever its status; right-click a card for *Copy link* / *Copy title* / *Copy channel* / *Open in browser*.
+- **File names are checked as you type:** characters Windows doesn't allow, reserved names (CON, NUL…), a trailing dot or space, names that are too long, the same name as another video in the queue, or a file already in the save folder. The card says what will happen (for example *will be saved as 'name (2).mp4'*). Before downloading, a window lists every name that will change: *Fix and download* or *Let me rename them*, which shows only those videos until each name is fine. Files are never overwritten. Ctrl+Z / Ctrl+Y undo and redo changes in the name box (also an automatic fix).
+- **Activity** (bottom) logs what happened, color-coded. Copy puts the log on the clipboard. Drag the grip above it to make it taller.
+- **Closing** with videos still to download warns first and keeps them (names, settings, cuts, partial downloads) in `%APPDATA%\YouTubeDownloader\queue.json`. The next time they're shown without any request to YouTube; only videos whose info was never read are loaded, one at a time, stopping at YouTube's bot check. The queue is also saved every few seconds, in case of a crash or shutdown.
+- **Private window** (File > New private window, Ctrl+Shift+N, or `YouTubeDownloader.exe --private`): starts empty and saves nothing, neither its videos nor its settings; closing it deletes its partly downloaded files. Finished downloads stay in the save folder.
+- **Help > How to use** (F1) explains all of this inside the app.
+- Settings (defaults, folder, theme) are saved in `%APPDATA%\YouTubeDownloader\settings.json`.
+
+## When downloads start failing
+
+YouTube changes often. Use **Help > Update yt-dlp**: it downloads the newest release from GitHub, checks it against the release's SHA-256 list, and switches to it on restart. Or replace the `yt-dlp` file next to the exe with the newest `yt-dlp` (platform-independent) file from the [releases page](https://github.com/yt-dlp/yt-dlp/releases).
+
+If formats go missing, put a [deno](https://deno.com) `deno.exe` next to the exe. The app uses it automatically for YouTube's JavaScript checks.
+
+"Sign in to confirm you're not a bot" means YouTube is limiting this computer for a while, not that the video is gone. Videos hit by it while loading are marked *Not loaded* instead of *Unavailable* and can be loaded again with Retry. During a download run the queue stops and keeps the rest waiting.
+
+To avoid it, the app asks YouTube as little as possible: each video is read once (and reused for the cutter and the download, for two hours), one at a time, 2-4 s apart; playlist videos are only read when they're downloaded or cut; and there are 5-10 s between downloads. yt-dlp's documented limit without an account is about 300 videos per hour.
+
+## Files
+
+- `ytdl_app.py`: entry point; `--selftest URL OUTDIR` runs the download engine without a window and writes `selftest.txt`
+- `ytdown/engine.py`: everything yt-dlp: link types, playlist/video info, option building, downloading, cover art and cutting steps
+- `ytdown/names.py`: file name rules (valid on Windows, unique in the queue and the folder)
+- `ytdown/cutter.py`: the cut window (preview, timeline, waveform, handles)
+- `ytdown/media.py`: preview streams, frames, storyboards, waveform and playback (ffmpeg + Windows audio)
+- `ytdown/ui.py`: main window, queue cards, defaults panel, activity log
+- `ytdown/playlist.py`: playlist picker window (canvas list that draws only the visible rows)
+- `ytdown/queue_view.py`: the queue, drawn on one canvas (only visible cards are drawn)
+- `ytdown/ytdlp_loader.py`: loads the external `yt-dlp` file, updates it, first-run download
+- `ytdown/help.py`: the in-app guide
+- `make_ytdlp_deps.py`: lists the standard-library modules yt-dlp needs so the exe includes them (run by build.bat)
+- `ytdown/widgets.py`: themed menus, dropdowns, pills, dialogs, thumbnail loader
+- `ytdown/theme.py`: colors (light/dark pairs) and fonts
+- `icon.ico` / `icon.png`: app icon, drawn by `make_icon.py`
+- `build.bat`: builds `dist\YouTubeDownloader.exe` with PyInstaller and downloads `dist\yt-dlp`
+
+Run from source: `.venv\Scripts\python.exe ytdl_app.py`

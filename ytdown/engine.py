@@ -1,0 +1,927 @@
+"""Everything that talks to yt-dlp: link parsing, info fetching, option building, downloading.
+
+No GUI code here, so it can be tested on its own (see --selftest in ytdl_app.py).
+"""
+
+import copy
+import os
+import random
+import re
+import sys
+import threading
+import time
+import urllib.parse
+from collections import OrderedDict
+from dataclasses import dataclass, field
+
+import yt_dlp
+from yt_dlp.postprocessor.common import PostProcessor
+from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
+from yt_dlp.utils import DownloadCancelled
+
+# ---- choices shown in the UI -------------------------------------------------
+MODES = ("Video + audio", "Video only", "Audio only")
+VIDEO_FORMATS = ("MP4 · H.264", "MP4 · Best", "MKV · Best", "WebM · VP9/AV1")
+AUDIO_FORMATS = ("MP3", "M4A", "Opus", "WAV", "FLAC")
+AUDIO_QUALITIES = ("Best", "256 kbps", "192 kbps", "128 kbps")
+LOSSLESS = ("WAV", "FLAC")
+COVER_STYLES = [("Square", "Square cover"), ("Full frame", "16:9 cover"), ("Original", "Original cover"),
+                ("Off", "No cover")]
+NO_COVER_FORMATS = ("WAV",)  # can't hold a picture
+IMAGE_TYPES = ("jpg", "jpeg", "jfif", "png", "webp", "avif", "bmp", "gif", "tif", "tiff")
+
+VIDEO_FORMAT_HELP = {
+    "MP4 · H.264": "Plays everywhere (TVs, phones, editors). YouTube offers H.264 up to 1080p.",
+    "MP4 · Best": "Highest quality in an MP4 (AV1/VP9). Fine on Windows 11, phones and browsers.",
+    "MKV · Best": "Highest quality, any codec. Best for keeping or editing with MKV-aware tools.",
+    "WebM · VP9/AV1": "Open web format, VP9/AV1 video with Opus audio.",
+}
+
+UNAVAILABLE_TITLES = {
+    "[private video]": "Private",
+    "[deleted video]": "Deleted",
+    "[unavailable video]": "Unavailable",
+}
+
+
+def is_frozen():
+    return getattr(sys, "frozen", False)
+
+
+def app_dir():
+    if is_frozen():
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def resource_path(name):
+    base = getattr(sys, "_MEIPASS", None) or app_dir()
+    return os.path.join(base, name)
+
+
+def find_ffmpeg():
+    """Bundled ffmpeg in the exe, else imageio-ffmpeg's, else None (yt-dlp then tries PATH)."""
+    if is_frozen():
+        path = resource_path("ffmpeg.exe")
+        if os.path.isfile(path):
+            return path
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+def find_deno():
+    """Optional deno.exe next to the app lets yt-dlp solve YouTube's JS challenges."""
+    path = os.path.join(app_dir(), "deno.exe")
+    return path if os.path.isfile(path) else None
+
+
+def base_options():
+    opts = {"quiet": True, "no_warnings": True, "noprogress": True, "consoletitle": False, "logger": SilentLogger(),
+            "sleep_interval_requests": 0.75}  # seconds between requests while reading, as in yt-dlp's "sleep" preset
+    ffmpeg = find_ffmpeg()
+    if ffmpeg:
+        opts["ffmpeg_location"] = ffmpeg
+    deno = find_deno()
+    if deno:
+        opts["js_runtimes"] = {"deno": {"path": deno}}
+    return opts
+
+
+def clean_error(err):
+    """Turn yt-dlp's 'ERROR: [youtube] abc: Video unavailable. ...' into something readable."""
+    msg = str(err)
+    msg = re.sub(r"^(ERROR:\s*)?(\[[^\]]+\]\s*)?([\w-]{6,}:\s*)?", "", msg.strip())
+    msg = msg.replace("\n", " ").strip()
+    # Drop yt-dlp's command-line advice (cookies, wiki links…): it doesn't apply in this app.
+    msg = re.split(r"\s+(?:If the owner|Use --|See\s+https?://|Please report|Confirm you)", msg)[0].strip()
+    return msg or "Unknown error"
+
+
+def block_reason(err):
+    """Why YouTube refuses this computer for now, in a few words; "" when the error is about the video itself
+    (such as "Sign in to confirm your age")."""
+    msg = str(err)
+    if re.search(r"confirm\s+you\W?(?:re| are)\s+not\s+a\s+bot", msg, re.I):
+        return "YouTube wants to confirm you're not a bot"
+    if re.search(r"try again later|rate-limited by YouTube|HTTP Error 429", msg, re.I):
+        return "YouTube is limiting requests for now"
+    return ""
+
+
+class SilentLogger:
+    """yt-dlp prints errors to stderr even when quiet; errors reach us as exceptions anyway."""
+
+    def debug(self, msg):
+        pass
+
+    info = warning = error = debug
+
+
+def fmt_duration(seconds):
+    if not seconds:
+        return ""
+    s = int(seconds)
+    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
+def fmt_bytes(n):
+    if not n:
+        return "?"
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024:
+            return f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
+# ---- links ------------------------------------------------------------------
+def classify_link(url):
+    """'video', 'playlist', 'video_in_playlist' or 'other' (let yt-dlp decide)."""
+    try:
+        u = urllib.parse.urlparse(url.strip())
+    except ValueError:
+        return "other"
+    host = (u.hostname or "").lower()
+    qs = urllib.parse.parse_qs(u.query)
+    if host.endswith("youtu.be"):
+        return "video_in_playlist" if "list" in qs else "video"
+    if "youtube.com" in host:
+        if u.path.startswith("/playlist"):
+            return "playlist"
+        if u.path.startswith(("/watch", "/shorts/", "/live/")) or "v" in qs:
+            return "video_in_playlist" if "list" in qs else "video"
+        if u.path.startswith(("/@", "/channel/", "/c/", "/user/")):
+            return "playlist"
+    return "other"
+
+
+def playlist_url(url):
+    """https://www.youtube.com/playlist?list=... for a watch?v=..&list=.. link."""
+    qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+    lid = qs.get("list", [None])[0]
+    return f"https://www.youtube.com/playlist?list={lid}" if lid else url
+
+
+def video_url(url):
+    """Strip the playlist part from a video link."""
+    u = urllib.parse.urlparse(url)
+    qs = urllib.parse.parse_qs(u.query)
+    if u.hostname and u.hostname.endswith("youtu.be"):
+        return f"https://youtu.be{u.path}"
+    if "v" in qs:
+        return f"https://www.youtube.com/watch?v={qs['v'][0]}"
+    return url
+
+
+# ---- info -------------------------------------------------------------------
+@dataclass
+class Entry:
+    """One row of a playlist (flat info: no formats yet)."""
+    index: int
+    video_id: str
+    url: str
+    title: str
+    channel: str = ""
+    duration: float = 0
+    unavailable: str = ""  # "" when fine, else Private / Deleted / Unavailable / Members only…
+
+    @property
+    def thumb_url(self):
+        return f"https://i.ytimg.com/vi/{self.video_id}/mqdefault.jpg" if self.video_id else None
+
+
+@dataclass
+class Playlist:
+    title: str
+    channel: str
+    entries: list = field(default_factory=list)
+
+    @property
+    def available(self):
+        return [e for e in self.entries if not e.unavailable]
+
+
+@dataclass
+class VideoInfo:
+    video_id: str
+    url: str
+    title: str
+    channel: str
+    duration: float
+    heights: list  # available video heights, highest first
+    audio_tracks: list  # [(language code or None, label)], more than one only for dubbed videos
+    thumb_url: str = None
+    full: bool = True  # False: only what a playlist tells; qualities and audio languages aren't known yet
+
+
+COMMON_HEIGHTS = (2160, 1440, 1080, 720, 480, 360)  # offered until the video is read
+
+
+def light_info(entry):
+    """What's needed to queue a playlist video without asking YouTube about it."""
+    vid = entry.video_id
+    return VideoInfo(vid, entry.url, entry.title, entry.channel, entry.duration, list(COMMON_HEIGHTS),
+                     [(None, "Default")], f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg" if vid else None, full=False)
+
+
+def _availability_label(entry):
+    title = (entry.get("title") or "").strip().lower()
+    if title in UNAVAILABLE_TITLES:
+        return UNAVAILABLE_TITLES[title]
+    avail = entry.get("availability")
+    return {
+        "private": "Private",
+        "premium_only": "Premium only",
+        "subscriber_only": "Members only",
+        "needs_auth": "Sign-in required",
+    }.get(avail, "")
+
+
+def fetch_playlist(url):
+    opts = dict(base_options(), extract_flat="in_playlist", skip_download=True, ignoreerrors=True)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+    if not info:
+        raise RuntimeError("Couldn't read this playlist.")
+    entries = []
+    for i, e in enumerate(info.get("entries") or [], 1):
+        if not e:  # yt-dlp gives None for entries it couldn't read at all
+            entries.append(Entry(i, "", "", "Unreadable entry", unavailable="Unavailable"))
+            continue
+        vid = e.get("id") or ""
+        entries.append(Entry(
+            index=i,
+            video_id=vid,
+            url=e.get("url") or (f"https://www.youtube.com/watch?v={vid}" if vid else ""),
+            title=e.get("title") or vid or "Untitled",
+            channel=e.get("channel") or e.get("uploader") or "",
+            duration=e.get("duration") or 0,
+            unavailable=_availability_label(e),
+        ))
+    return Playlist(info.get("title") or "Playlist", info.get("channel") or info.get("uploader") or "", entries)
+
+
+def _audio_tracks(formats):
+    tracks = {}
+    for f in formats:
+        if f.get("vcodec") not in (None, "none") or f.get("acodec") in (None, "none"):
+            continue
+        lang = f.get("language")
+        note = (f.get("format_note") or "").split(",")[0].strip()
+        label = note if note and not re.fullmatch(r"(low|medium|high|ultralow|\d+k)", note, re.I) else (lang or "Default")
+        # "English (US) original (default)" -> "English (US) · original"
+        label = re.sub(r"\s*\(default\)", "", label, flags=re.I)
+        label = re.sub(r"\s+original\b", " · original", label, flags=re.I).strip()
+        if lang not in tracks or "original" in label.lower():
+            tracks[lang] = label
+    if len(tracks) <= 1:
+        return [(None, "Default")]
+    # Original track first, then alphabetically.
+    return sorted(tracks.items(), key=lambda kv: (0 if "original" in kv[1].lower() else 1, kv[1]))
+
+
+# ---- reading videos ----------------------------------------------------------
+# Too many requests make YouTube answer "Sign in to confirm you're not a bot". So each video is read once and kept
+# for the cutter and the download, and reads go one at a time with a pause in between.
+READ_GAP = (2.0, 4.0)  # seconds between two reads
+READ_KEEP = 2 * 3600  # the stream links in it stop working after some hours
+READ_MAX = 40
+_reads = OrderedDict()  # key -> (time read, info)
+_reads_lock = threading.Lock()
+_read_turn = threading.Lock()
+_next_read = 0.0
+
+
+def _read_key(url):
+    u = urllib.parse.urlparse(url)
+    host = (u.hostname or "").lower()
+    if host.endswith("youtu.be"):
+        return "yt:" + u.path.strip("/")
+    if host.endswith("youtube.com"):
+        v = urllib.parse.parse_qs(u.query).get("v")
+        m = re.match(r"/(?:shorts|live|embed)/([\w-]+)", u.path)
+        if v or m:
+            return "yt:" + (v[0] if v else m.group(1))
+    return url
+
+
+def cached_read(url):
+    with _reads_lock:
+        hit = _reads.get(_read_key(url))
+    return hit[1] if hit and time.time() - hit[0] < READ_KEEP else None
+
+
+def forget_read(url):
+    with _reads_lock:
+        hit = _reads.get(_read_key(url))
+        for k in [k for k, v in _reads.items() if hit and v[1] is hit[1]]:
+            del _reads[k]
+
+
+def read_raw(url, cancelled=None):
+    """yt-dlp's info about a video (don't change it), read now or kept from a recent read."""
+    global _next_read
+    raw = cached_read(url)
+    if raw is not None:
+        return raw
+    with _read_turn:
+        raw = cached_read(url)  # read by someone else meanwhile
+        if raw is not None:
+            return raw
+        while time.monotonic() < _next_read:
+            if cancelled and cancelled():
+                raise DownloadCancelled("Cancelled")
+            time.sleep(0.1)
+        try:
+            with yt_dlp.YoutubeDL(dict(base_options(), skip_download=True, noplaylist=True)) as ydl:
+                info = ydl.extract_info(url, download=False)
+                if info.get("_type") == "playlist":
+                    raise RuntimeError("This link is a playlist, not a single video.")
+                raw = ydl.sanitize_info(info, True)  # what yt-dlp itself keeps for --load-info-json
+        finally:
+            _next_read = time.monotonic() + random.uniform(*READ_GAP)
+    for k in ("automatic_captions", "subtitles", "heatmap"):  # big and not used
+        raw.pop(k, None)
+    if raw.get("live_status") not in ("is_live", "is_upcoming"):
+        with _reads_lock:
+            for link in (url, raw.get("webpage_url") or url):  # the download uses the page's own link
+                _reads[_read_key(link)] = (time.time(), raw)
+            while len(_reads) > READ_MAX:
+                _reads.popitem(last=False)
+    return raw
+
+
+def fetch_video(url, cancelled=None):
+    return video_info(read_raw(url, cancelled), url)
+
+
+def video_info(info, url):
+    formats = info.get("formats") or []
+    heights = sorted({f["height"] for f in formats if f.get("vcodec") not in (None, "none") and f.get("height")},
+                     reverse=True)
+    vid = info.get("id") or ""
+    return VideoInfo(
+        video_id=vid,
+        url=info.get("webpage_url") or url,
+        title=info.get("title") or vid,
+        channel=info.get("channel") or info.get("uploader") or "",
+        duration=info.get("duration") or 0,
+        heights=heights,
+        audio_tracks=_audio_tracks(formats),
+        thumb_url=f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg" if vid else info.get("thumbnail"),
+    )
+
+
+# ---- downloading -------------------------------------------------------------
+@dataclass
+class Settings:
+    mode: str = "Video + audio"
+    quality: str = "Best"  # "Best" or "1080p"… for video; AUDIO_QUALITIES for audio only
+    video_format: str = "MP4 · H.264"
+    audio_format: str = "MP3"
+    audio_quality: str = "Best"
+    audio_lang: str = None  # None = default/original track
+    tags: bool = True  # title, artist and where it comes from, as tags in the file
+    cover: str = "Square"  # audio only: thumbnail as cover art: COVER_STYLES
+    thumb: str = ""  # an own image instead of YouTube's thumbnail, put in the file (video too)
+
+    def copy(self):
+        return Settings(**self.__dict__)
+
+
+def final_ext(s):
+    if s.mode == "Audio only":
+        return s.audio_format.lower()
+    return s.video_format.split(" ")[0].lower()
+
+
+def safe_filename(name):
+    from .names import clean
+
+    return clean(name or "", "video")
+
+
+def unique_base(outdir, name, ext):
+    """'name' unless name.ext exists, then 'name (2)', 'name (3)'…"""
+    base, n = name, 2
+    while os.path.exists(os.path.join(outdir, f"{base}.{ext}")):
+        base = f"{name} ({n})"
+        n += 1
+    return base
+
+
+@dataclass
+class Cut:
+    """Keep only start..end (seconds) of a video. exact=False cuts at the nearest keyframe (no re-encode)."""
+    start: float
+    end: float
+    exact: bool = True
+
+    @property
+    def length(self):
+        return max(0.0, self.end - self.start)
+
+    def describe(self):
+        return f"{fmt_time(self.start)} → {fmt_time(self.end)}  ({fmt_time(self.length)})"
+
+
+def fmt_time(seconds, ms=False):
+    """1:02:03 / 4:05, with .250 milliseconds when ms=True."""
+    seconds = max(0.0, seconds or 0.0)
+    whole = int(seconds)
+    frac = seconds - whole
+    if ms:
+        millis = int(round(frac * 1000))
+        if millis == 1000:
+            whole, millis = whole + 1, 0
+    h, m, s = whole // 3600, whole // 60 % 60, whole % 60
+    text = f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+    return text + (f".{millis:03d}" if ms else "")
+
+
+def parse_time(text):
+    """'1:02:03.5', '62:03', '75.25', '1h2m3s' -> seconds, or None if it can't be read."""
+    text = (text or "").strip().lower().replace(",", ".")
+    if not text:
+        return None
+    m = re.fullmatch(r"(?:(\d+(?:\.\d+)?)h)?\s*(?:(\d+(?:\.\d+)?)m)?\s*(?:(\d+(?:\.\d+)?)s?)?", text)
+    if m and any(m.groups()) and not re.fullmatch(r"[\d.]+", text):
+        h, mi, s = (float(g) if g else 0.0 for g in m.groups())
+        return h * 3600 + mi * 60 + s
+    parts = text.split(":")
+    if len(parts) > 3:
+        return None
+    try:
+        values = [float(p) for p in parts]
+    except ValueError:
+        return None
+    if any(v < 0 for v in values) or any(v >= 60 for v in values[1:]):
+        return None
+    total = 0.0
+    for v in values:
+        total = total * 60 + v
+    return total
+
+
+class CutPP(PostProcessor):
+    """First post-processing step when a cut is set: trims the downloaded media with ffmpeg.
+
+    Audio is stream-copied (packets are ~20 ms, so it's precise) before it's converted. Video is
+    re-encoded for a frame-exact start (libx264, or VP9 for WebM), or stream-copied from the keyframe
+    before the start when exact=False.
+    """
+
+    def __init__(self, downloader, cut, audio_only, progress=None, cancelled=None):
+        super().__init__(downloader)
+        self.cut, self.audio_only, self.progress, self.cancelled = cut, audio_only, progress, cancelled
+
+    def run(self, info):
+        import subprocess
+
+        src = info["filepath"]
+        root, ext = os.path.splitext(src)
+        dst = f"{root}.cut{ext}"
+        c = self.cut
+        args = [find_ffmpeg() or "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+                "-progress", "pipe:1", "-ss", f"{c.start:.3f}", "-i", src, "-t", f"{c.length:.3f}",
+                "-map_chapters", "-1"]
+        if self.audio_only:
+            args += ["-map", "0:a:0", "-c", "copy"]
+        elif not c.exact:
+            args += ["-map", "0:v:0?", "-map", "0:a?", "-c", "copy", "-avoid_negative_ts", "make_zero"]
+        else:
+            args += ["-map", "0:v:0?", "-map", "0:a?", "-c:a", "copy"]
+            if ext.lower() == ".webm":
+                args += ["-c:v", "libvpx-vp9", "-crf", "31", "-b:v", "0", "-deadline", "realtime",
+                         "-cpu-used", "8", "-row-mt", "1"]
+            else:
+                args += ["-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p"]
+            if ext.lower() in (".mp4", ".m4a", ".mov"):
+                args += ["-movflags", "+faststart"]
+        args.append(dst)
+        flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags,
+                                text=True, encoding="utf-8", errors="replace")
+        try:
+            for line in proc.stdout:
+                if self.cancelled and self.cancelled():
+                    proc.kill()
+                    raise DownloadCancelled("Cancelled")
+                if line.startswith("out_time_us=") and self.progress and c.length:
+                    try:
+                        self.progress(min(1.0, int(line.split("=", 1)[1]) / 1e6 / c.length))
+                    except ValueError:
+                        pass
+            err = proc.stderr.read()
+            proc.wait()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        if proc.returncode != 0 or not os.path.isfile(dst):
+            try:
+                os.remove(dst)
+            except OSError:
+                pass
+            raise RuntimeError("Cutting failed: " + (err.strip().splitlines() or ["ffmpeg error"])[-1])
+        os.replace(dst, src)
+        info["duration"] = c.length
+        info.pop("chapters", None)
+        return [], info
+
+
+def build_options(s, outdir, filename, cut=None):
+    opts = base_options()
+    opts.update({
+        "outtmpl": os.path.join(outdir, filename + ".%(ext)s"),
+        "noplaylist": True,
+        "overwrites": False,
+        "continuedl": True,
+        "windowsfilenames": True,
+        "postprocessors": [],
+    })
+    lang = f"[language={s.audio_lang}]" if s.audio_lang else ""
+
+    if s.mode == "Audio only":
+        opts["format"] = f"ba{lang}/ba/b"
+        codec = {"MP3": "mp3", "M4A": "m4a", "Opus": "opus", "WAV": "wav", "FLAC": "flac"}[s.audio_format]
+        pp = {"key": "FFmpegExtractAudio", "preferredcodec": codec}
+        if s.audio_format not in LOSSLESS:
+            pp["preferredquality"] = "0" if s.audio_quality == "Best" else s.audio_quality.split()[0]
+        opts["postprocessors"].append(pp)
+        if codec == "m4a":
+            opts["format_sort"] = ["aext:m4a"]
+        elif codec == "opus":
+            opts["format_sort"] = ["acodec:opus"]
+        if s.tags:
+            opts["postprocessors"].append({"key": "FFmpegMetadata", "add_metadata": True,
+                                           "add_chapters": cut is None, "add_infojson": False})
+        if wants_cover(s):
+            opts["writethumbnail"] = not s.thumb
+            opts["postprocessors"].append({"key": "EmbedThumbnail", "already_have_thumbnail": False})
+        return opts
+
+    container = final_ext(s)
+    h = "" if s.quality == "Best" else f"[height<={s.quality.rstrip('p')}]"
+    res = "res" if s.quality == "Best" else f"res:{s.quality.rstrip('p')}"
+    if s.video_format == "MP4 · H.264":
+        sort = [res, "vcodec:h264", "aext:m4a"]
+    elif s.video_format == "MP4 · Best":
+        sort = [res, "aext:m4a"]
+    elif s.video_format == "WebM · VP9/AV1":
+        sort = [res, "vcodec:vp9", "acodec:opus"]
+    else:
+        sort = [res]
+    opts["format_sort"] = sort
+
+    vfilter = "[vcodec~='^(vp0?9|av01)']" if container == "webm" else ""
+    afilter = "[acodec~='^(opus|vorbis)']" if container == "webm" else ""
+    if s.mode == "Video + audio":
+        opts["format"] = "/".join([
+            f"bv*{h}{vfilter}+ba{lang}{afilter}",
+            f"bv*{h}{vfilter}+ba{afilter}",
+            f"bv*{h}+ba",
+            f"b{h}",
+            "bv*+ba/b",
+        ])
+        opts["merge_output_format"] = container
+    else:  # video only: a video-only stream, so the file has no audio track
+        opts["format"] = f"bv{h}{vfilter}/bv{h}/bv"
+        opts["postprocessors"].append({"key": "FFmpegVideoRemuxer", "preferedformat": container})
+    if s.tags:
+        opts["postprocessors"].append({"key": "FFmpegMetadata", "add_metadata": True, "add_chapters": False,
+                                       "add_infojson": False})
+    return opts
+
+
+def source_tags(raw):
+    """Where a video comes from, for the file's tags: {name: value}, only what's known."""
+    handle = next((v for v in (raw.get("uploader_id"), raw.get("channel_id")) if str(v or "").startswith("@")), None)
+    if not handle:
+        m = re.search(r"youtube\.com/(@[^/?#]+)", raw.get("uploader_url") or "")
+        handle = urllib.parse.unquote(m.group(1)) if m else None
+    tags = {
+        "VIDEO_URL": raw.get("webpage_url"),
+        "ORIGINAL_TITLE": raw.get("fulltitle") or raw.get("title"),
+        "CHANNEL": raw.get("channel") or raw.get("uploader"),
+        "CHANNEL_HANDLE": handle,
+        "CHANNEL_ID": raw.get("channel_id"),
+        "CHANNEL_URL": raw.get("channel_url") or raw.get("uploader_url"),
+    }
+    return {k: str(v).replace("\0", "") for k, v in tags.items() if v}
+
+
+def source_comment(tags):
+    """The same as text: the comment is the one tag that every format has and most players show."""
+    channel = " ".join(x for x in (tags.get("CHANNEL"), f"({tags['CHANNEL_HANDLE']})" if "CHANNEL_HANDLE" in tags
+                                   else "") if x)
+    rows = (("Video", tags.get("VIDEO_URL")), ("Original title", tags.get("ORIGINAL_TITLE")), ("Channel", channel),
+            ("Channel link", tags.get("CHANNEL_URL")), ("Channel ID", tags.get("CHANNEL_ID")))
+    return "\n".join(f"{label}: {value}" for label, value in rows if value)
+
+
+class SourceTagsPP(PostProcessor):
+    """Last step: the places ffmpeg gets wrong. It drops tags MP4/M4A has no field for (they're added as custom ones,
+    as iTunes and Mp3tag do), and puts the comment of MP3, FLAC and Opus where players don't look for it."""
+
+    def __init__(self, downloader, tags):
+        super().__init__(downloader)
+        self.tags = tags
+
+    def run(self, info):
+        path = info["filepath"]
+        try:
+            fix = {".mp4": self._mp4, ".m4a": self._mp4, ".mp3": self._mp3, ".flac": self._vorbis,
+                   ".opus": self._vorbis}.get(os.path.splitext(path)[1].lower())
+            if fix:
+                fix(path)
+        except Exception as ex:  # the download itself is fine
+            self.report_warning(f"Couldn't write the extra tags: {ex}")
+        return [], info
+
+    def _mp4(self, path):
+        from mutagen.mp4 import MP4, AtomDataType, MP4FreeForm
+
+        f = MP4(path)
+        if f.tags is None:
+            f.add_tags()
+        for k, v in self.tags.items():
+            f.tags[f"----:com.apple.iTunes:{k}"] = [MP4FreeForm(v.encode("utf-8"), AtomDataType.UTF8)]
+        f.save()
+
+    def _mp3(self, path):
+        from mutagen.id3 import COMM, ID3
+
+        f = ID3(path)
+        version = f.version[1]
+        f.delall("TXXX:comment")
+        f.delall("COMM")
+        f.add(COMM(encoding=1, lang="eng", desc="", text=[source_comment(self.tags)]))
+        if version == 3:
+            f.update_to_v23()
+        f.save(v2_version=version)
+
+    def _vorbis(self, path):
+        import mutagen
+
+        f = mutagen.File(path)
+        comment = source_comment(self.tags)
+        rest = [d for d in f.get("description", []) if d != comment]
+        f["comment"] = [comment]
+        if rest:
+            f["description"] = rest
+        elif "description" in f:
+            del f["description"]
+        f.save()
+
+
+def wants_cover(s):
+    return (s.mode == "Audio only" and (s.cover != "Off" or bool(s.thumb))
+            and s.audio_format not in NO_COVER_FORMATS)
+
+
+def holds_thumb(s):
+    """Whether the file type can have a picture in it."""
+    return final_ext(s) not in ("wav", "webm")
+
+
+class BadImage(Exception):
+    pass
+
+
+def check_image(path):
+    """Raise BadImage with the reason when the file can't be used as a picture."""
+    from PIL import Image
+
+    if not os.path.isfile(path):
+        raise BadImage(f"The custom thumbnail isn't there anymore: {path}. Choose an image again, or use YouTube's.")
+    try:
+        with Image.open(path) as im:
+            im.load()
+    except Exception:
+        raise BadImage(f"This image can't be read: {path}. Choose another one, or use YouTube's.") from None
+
+
+def prepare_thumb(path, folder):
+    """The custom image as a JPEG or PNG every player and tag takes. Returns its path in `folder`."""
+    from PIL import Image, ImageOps
+
+    check_image(path)
+    with Image.open(path) as im:
+        turned = im.getexif().get(0x0112, 1) != 1  # phones store photos sideways with a note; few players read it
+        plain = (im.format == "JPEG" and im.mode in ("RGB", "L")) or (
+            im.format == "PNG" and not getattr(im, "is_animated", False))
+        if plain and not turned and max(im.size) <= 2000 and os.path.getsize(path) <= 5_000_000:
+            dst = os.path.join(folder, "thumb.jpg" if im.format == "JPEG" else "thumb.png")
+            with open(path, "rb") as src, open(dst, "wb") as out:
+                out.write(src.read())
+            return dst
+        im = ImageOps.exif_transpose(im)
+        see_through = im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info
+        im = im.convert("RGBA" if see_through else "RGB")
+        im.thumbnail((2000, 2000))
+        dst = os.path.join(folder, "thumb.png" if see_through else "thumb.jpg")
+        if see_through:
+            im.save(dst, "PNG")
+        else:
+            im.save(dst, "JPEG", quality=95, subsampling=0)
+        return dst
+
+
+class CustomThumbPP(PostProcessor):
+    """Before EmbedThumbnail (audio): gives it the custom image in place of a downloaded thumbnail."""
+
+    def __init__(self, downloader, path):
+        super().__init__(downloader)
+        self.path = path
+
+    def run(self, info):
+        info["thumbnails"] = [{"id": "custom", "url": "", "filepath": self.path}]
+        return [], info
+
+
+class VideoThumbPP(FFmpegPostProcessor):
+    """The custom image in an MP4 or MKV (yt-dlp's own step needs ffprobe for MKV)."""
+
+    def __init__(self, downloader, path):
+        super().__init__(downloader)
+        self.path = path
+
+    def run(self, info):
+        path = info["filepath"]
+        ext = os.path.splitext(path)[1].lower()
+        kind = os.path.splitext(self.path)[1][1:]
+        if ext == ".mp4":
+            from mutagen.mp4 import MP4, MP4Cover
+
+            with open(self.path, "rb") as f:
+                data = f.read()
+            f = MP4(path)
+            if f.tags is None:
+                f.add_tags()
+            f.tags["covr"] = [MP4Cover(data, MP4Cover.FORMAT_JPEG if kind == "jpg" else MP4Cover.FORMAT_PNG)]
+            f.save()
+        elif ext == ".mkv":
+            tmp = path[:-4] + ".thumb.mkv"
+            self.run_ffmpeg(path, tmp, [*self.stream_copy_opts(), "-attach", self.path,
+                                        "-metadata:s:t:0", f"mimetype=image/{'jpeg' if kind == 'jpg' else 'png'}",
+                                        "-metadata:s:t:0", f"filename=cover.{kind}"])
+            os.replace(tmp, path)
+        return [], info
+
+
+def prepare_cover(im, style):
+    """Cover art from a video thumbnail: drop black letterbox bars, then crop square if asked."""
+    im = im.convert("RGB")
+    w, h = im.size
+    box = im.convert("L").point(lambda v: 255 if v > 28 else 0).getbbox()
+    if box:
+        l, t, r, b = box
+        # only trim real bars: a clear band, and never more than half the picture
+        if (b - t) < h * 0.96 and (b - t) > h * 0.5:
+            im = im.crop((0, t, w, b))
+        w, h = im.size
+        if (r - l) < w * 0.96 and (r - l) > w * 0.5:
+            im = im.crop((l, 0, r, h))
+    w, h = im.size
+    if style == "Square":
+        side = min(w, h)
+        x, y = (w - side) // 2, (h - side) // 2
+        im = im.crop((x, y, x + side, y + side))
+    if max(im.size) > 1280:
+        im.thumbnail((1280, 1280))
+    return im
+
+
+class CoverArtPP(PostProcessor):
+    """Runs after the thumbnail is written and before EmbedThumbnail: crops it into a clean JPEG cover.
+
+    "Original" keeps YouTube's picture as it is: untouched when it's a JPEG or PNG, else only converted to JPEG
+    (players and tags don't take WebP)."""
+
+    def __init__(self, downloader, style):
+        super().__init__(downloader)
+        self.style = style
+
+    def run(self, info):
+        thumbs = info.get("thumbnails") or []
+        idx = next((i for i in range(len(thumbs) - 1, -1, -1) if thumbs[i].get("filepath")), None)
+        if idx is None:
+            return [], info
+        src = thumbs[idx]["filepath"]
+        dst = os.path.splitext(src)[0] + ".cover.jpg"
+        try:
+            from PIL import Image
+
+            with Image.open(src) as im:
+                if self.style == "Original":
+                    if im.format in ("JPEG", "PNG"):
+                        return [], info
+                    im.convert("RGB").save(dst, "JPEG", quality=95, subsampling=0)
+                else:
+                    prepare_cover(im, self.style).save(dst, "JPEG", quality=92)
+        except Exception:
+            return [], info  # keep the original thumbnail rather than fail the download
+        thumbs[idx]["filepath"] = dst
+        return [src], info
+
+
+def work_dir(outdir, key):
+    """Private folder for one download's intermediate files (same drive as the target: moves are instant).
+
+    Without it, an older 'name.mp4' in the save folder would be taken as already downloaded when a
+    video-only/MKV download of the same name passes through 'name.mp4' on its way.
+    """
+    path = os.path.join(outdir, f".ytdl-{key}")
+    os.makedirs(path, exist_ok=True)
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.kernel32.SetFileAttributesW(path, 0x2)  # hidden
+        except Exception:
+            pass
+    return path
+
+
+def remove_work_dir(outdir, key):
+    import shutil
+
+    shutil.rmtree(os.path.join(outdir, f".ytdl-{key}"), ignore_errors=True)
+
+
+def download(url, s, outdir, filename, key, progress_hook=None, pp_hook=None, cut=None, cut_progress=None,
+             cancelled=None):
+    """Download one video and return the final path (outdir/filename.ext, numbered if taken).
+
+    `key` names the work folder; reuse it to resume a cancelled download. Raise DownloadCancelled
+    from a hook to stop.
+    """
+    os.makedirs(outdir, exist_ok=True)
+    with _reads_lock:
+        hit = _reads.get(_read_key(url))
+    old = hit is not None and time.time() - hit[0] > 600
+    if s.thumb and holds_thumb(s):
+        check_image(s.thumb)  # rather now than after the download
+    raw = read_raw(url, cancelled)  # before anything is created on disk
+    tmp = work_dir(outdir, key)
+    args = (s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled)
+    try:
+        info = _run_download(raw, *args)
+    except DownloadCancelled:
+        raise
+    except Exception as ex:
+        forget_read(url)  # a retry asks again
+        if not old or block_reason(ex) or not re.search(r"HTTP Error 4\d\d", str(ex)):
+            raise
+        info = _run_download(read_raw(url, cancelled), *args)  # its stream links were too old
+    ext = final_ext(s)
+    produced = os.path.join(tmp, f"media.{ext}")
+    if not os.path.isfile(produced):
+        downloads = (info or {}).get("requested_downloads") or []
+        produced = downloads[0].get("filepath") if downloads else None
+        if not produced or not os.path.isfile(produced):
+            raise RuntimeError("Download finished but the output file is missing.")
+        ext = os.path.splitext(produced)[1].lstrip(".")
+    target = os.path.join(outdir, f"{unique_base(outdir, filename, ext)}.{ext}")
+    os.replace(produced, target)
+    remove_work_dir(outdir, key)
+    return target
+
+
+def _run_download(raw, s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled):
+    opts = build_options(s, tmp, "media", cut)
+    if progress_hook:
+        opts["progress_hooks"] = [progress_hook]
+    if pp_hook:
+        opts["postprocessor_hooks"] = [pp_hook]
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        if s.thumb and holds_thumb(s):
+            thumb = prepare_thumb(s.thumb, tmp)
+            if s.mode == "Audio only":
+                ydl.add_post_processor(CustomThumbPP(ydl, thumb), when="before_dl")
+            else:
+                ydl.add_post_processor(VideoThumbPP(ydl, thumb))
+        elif opts.get("writethumbnail"):
+            ydl.add_post_processor(CoverArtPP(ydl, s.cover), when="before_dl")
+        if cut is not None:
+            # must run before audio extraction / remuxing, so it goes first in the post_process list
+            ydl._pps["post_process"].insert(0, CutPP(ydl, cut, s.mode == "Audio only", cut_progress, cancelled))
+        raw = copy.deepcopy(raw)
+        if s.tags:
+            tags = source_tags(raw)
+            raw.update({f"meta_{k}": v for k, v in tags.items()})  # FFmpegMetadata writes every meta_ field
+            raw["meta_comment"] = source_comment(tags)
+            ydl.add_post_processor(SourceTagsPP(ydl, tags))
+        return ydl.process_ie_result(raw, download=True)
+
+
+__all__ = [
+    "MODES", "VIDEO_FORMATS", "AUDIO_FORMATS", "AUDIO_QUALITIES", "VIDEO_FORMAT_HELP", "DownloadCancelled",
+    "Entry", "Playlist", "VideoInfo", "Settings", "classify_link", "playlist_url", "video_url",
+    "fetch_playlist", "fetch_video", "download", "final_ext", "safe_filename", "unique_base",
+    "clean_error", "fmt_duration", "fmt_bytes", "find_ffmpeg", "resource_path", "app_dir",
+]

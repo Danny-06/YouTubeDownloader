@@ -1,0 +1,949 @@
+"""Reusable widgets: themed popup menus, menu bar, dropdowns, status pills, dialogs, thumbnails."""
+
+import io
+import os
+import sys
+import threading
+import tkinter as tk
+import urllib.request
+from collections import OrderedDict
+
+import customtkinter as ctk
+from PIL import Image, ImageDraw, ImageOps
+
+from . import theme as T
+from .engine import resource_path
+
+ICON = resource_path("icon.ico")
+
+
+def set_window_icon(win):
+    if os.path.isfile(ICON):
+        try:
+            win.iconbitmap(ICON)
+        except tk.TclError:
+            pass
+
+
+class frozen:
+    """with frozen(window): the changes inside appear at once, not widget by widget (Windows).
+
+    Tk repaints its widgets one after another, so the screen would show the change spreading. Instead the window
+    is covered with a still picture of itself while everything is changed and repainted underneath."""
+
+    def __init__(self, win):
+        self.win, self.cover, self.hwnd = win, None, None
+
+    def __enter__(self):
+        if sys.platform != "win32" or not self.win.winfo_viewable() or self.win.state() != "normal" and                 self.win.state() != "zoomed":
+            return self
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            from PIL import ImageTk
+
+            user32, gdi32 = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")  # own copies: argtypes stay here
+            self.hwnd = user32.GetParent(self.win.winfo_id()) or self.win.winfo_id()
+            w, h = self.win.winfo_width(), self.win.winfo_height()
+            if w < 10 or h < 10:
+                return self
+            user32.GetDC.restype = wintypes.HDC
+            gdi32.CreateCompatibleDC.restype = wintypes.HDC
+            gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+            for f, args in ((user32.ReleaseDC, [wintypes.HWND, wintypes.HDC]), (gdi32.DeleteDC, [wintypes.HDC]),
+                            (gdi32.DeleteObject, [wintypes.HGDIOBJ]), (gdi32.SelectObject, [wintypes.HDC, wintypes.HGDIOBJ]),
+                            (user32.PrintWindow, [wintypes.HWND, wintypes.HDC, wintypes.UINT]),
+                            (gdi32.GetBitmapBits, [wintypes.HBITMAP, ctypes.c_long, ctypes.c_void_p])):
+                f.argtypes = args
+            dc = user32.GetDC(self.hwnd)
+            mem = gdi32.CreateCompatibleDC(dc)
+            bmp = gdi32.CreateCompatibleBitmap(dc, w, h)
+            gdi32.SelectObject(mem, bmp)
+            ok = user32.PrintWindow(self.hwnd, mem, 3)  # the client area, as it's on screen
+            buf = ctypes.create_string_buffer(w * h * 4)
+            gdi32.GetBitmapBits(bmp, len(buf), buf)
+            gdi32.DeleteObject(bmp)
+            gdi32.DeleteDC(mem)
+            user32.ReleaseDC(self.hwnd, dc)
+            if not ok:
+                return self
+            img = Image.frombuffer("RGB", (w, h), buf.raw, "raw", "BGRX", 0, 1)
+            cover = tk.Toplevel(self.win)
+            cover.overrideredirect(True)
+            cover.geometry(f"{w}x{h}+{self.win.winfo_rootx()}+{self.win.winfo_rooty()}")
+            self.photo = ImageTk.PhotoImage(img, master=cover)
+            tk.Label(cover, image=self.photo, bd=0, highlightthickness=0).pack()
+            cover.update()  # on screen before anything changes
+            self.cover = cover
+        except Exception:
+            self.cover = None
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if self.hwnd:  # repaint everything, backgrounds too, before the picture goes
+                import ctypes
+
+                ctypes.windll.user32.RedrawWindow(self.hwnd, None, None, 0x0001 | 0x0004 | 0x0080 | 0x0400)
+                self.win.update()
+                self.win.update()
+        except Exception:
+            pass
+        if self.cover is not None:
+            try:
+                self.cover.destroy()
+            except Exception:
+                pass
+            self.cover = self.photo = None
+        return False
+
+
+def dark_titlebar(win):
+    """Match the window frame to the theme (Windows 10/11), without hiding the window."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
+        value = ctypes.c_int(1 if T.is_dark() else 0)
+        for attr in (20, 19):
+            if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(value), 4) == 0:
+                break
+    except Exception:
+        pass
+
+
+def prepare_dialog(win, parent, title):
+    """Common setup for our CTkToplevels: icon, title, owner, themed frame — before first show."""
+    win.withdraw()
+    set_window_icon(win)
+    win.title(title)
+    win.transient(parent)
+    dark_titlebar(win)
+
+
+def show_dialog(win):
+    win.deiconify()
+    win.lift()
+    win.after(40, lambda: _grab(win))
+
+
+def _grab(win):
+    try:
+        win.focus_force()
+        win.grab_set()
+    except tk.TclError:
+        pass
+
+
+def win11_popup_style(top, border):
+    """Rounded corners + thin themed border on Windows 11. Returns False where unsupported."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        top.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(top.winfo_id()) or top.winfo_id()
+        pref = ctypes.c_int(3)  # DWMWCP_ROUNDSMALL
+        if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), 4) != 0:
+            return False
+        r, g, b = (int(border[i:i + 2], 16) for i in (1, 3, 5))
+        color = ctypes.c_uint(r | g << 8 | b << 16)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(color), 4)
+        return True
+    except Exception:
+        return False
+
+
+def chevron_image(size=10):
+    """Small down-chevron as a CTkImage (dark stroke for light theme, light stroke for dark)."""
+    def draw(color):
+        s = size * 4
+        img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        d.line([(s * 0.18, s * 0.36), (s * 0.5, s * 0.66), (s * 0.82, s * 0.36)], fill=color, width=int(s * 0.12),
+               joint="curve")
+        return img
+
+    return ctk.CTkImage(light_image=draw("#686c75"), dark_image=draw("#989aa4"), size=(size, size))
+
+
+_icon_cache = {}
+
+
+def icon(name, size=16, color=("#16171b", "#ececf1")):
+    """Small drawn icon as a CTkImage (crisp at any scaling: drawn at 4x and scaled down).
+
+    name: play, pause, to_start, to_end, prev, next, mark_in, mark_out, vol0, vol1, vol2, mute
+    color: one colour or a (light, dark) pair.
+    """
+    key = (name, size, color if isinstance(color, str) else tuple(color))
+    if key in _icon_cache:
+        return _icon_cache[key]
+    light, dark = (color, color) if isinstance(color, str) else color
+    img = ctk.CTkImage(light_image=draw_icon(name, size * 2, light), dark_image=draw_icon(name, size * 2, dark),
+                       size=(size, size))
+    _icon_cache[key] = img
+    return img
+
+
+def draw_icon(name, px, col):
+    """The icon as a px x px PIL image (for canvases: wrap it in ImageTk.PhotoImage)."""
+    size = px
+
+    def draw(col):
+        s = size * 4
+        img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        P = lambda *pts: [(x * s, y * s) for x, y in pts]  # noqa: E731
+        stroke = max(2, int(s * 0.11))
+        if name == "play":
+            d.polygon(P((0.27, 0.15), (0.27, 0.85), (0.85, 0.5)), fill=col)
+        elif name == "pause":
+            for x0 in (0.24, 0.58):
+                d.rounded_rectangle([x0 * s, 0.17 * s, (x0 + 0.18) * s, 0.83 * s], radius=s * 0.04, fill=col)
+        elif name in ("to_start", "to_end"):
+            bar = [0.16 * s, 0.2 * s, 0.29 * s, 0.8 * s]
+            tri = P((0.84, 0.2), (0.84, 0.8), (0.32, 0.5))
+            if name == "to_end":
+                bar = [s - bar[2], bar[1], s - bar[0], bar[3]]
+                tri = [(s - x, y) for x, y in tri]
+            d.rounded_rectangle(bar, radius=s * 0.03, fill=col)
+            d.polygon(tri, fill=col)
+        elif name in ("prev", "next"):
+            pts = P((0.62, 0.2), (0.32, 0.5), (0.62, 0.8))
+            if name == "next":
+                pts = [(s - x, y) for x, y in pts]
+            d.line(pts, fill=col, width=stroke, joint="curve")
+            for x, y in (pts[0], pts[2]):
+                r = stroke / 2
+                d.ellipse([x - r, y - r, x + r, y + r], fill=col)
+        elif name in ("mark_in", "mark_out"):  # a bracket at the playhead: [> marks the start, <] the end
+            w = max(2, int(s * 0.1))
+            br = P((0.36, 0.14), (0.16, 0.14), (0.16, 0.86), (0.36, 0.86))
+            tri = P((0.44, 0.27), (0.44, 0.73), (0.86, 0.5))
+            if name == "mark_out":
+                br, tri = [(s - x, y) for x, y in br], [(s - x, y) for x, y in tri]
+            d.line(br, fill=col, width=w, joint="curve")
+            d.polygon(tri, fill=col)
+        elif name == "scissors":
+            w = max(2, int(s * 0.08))
+            for cx, cy in ((0.27, 0.73), (0.73, 0.73)):  # finger rings
+                r = 0.13
+                d.ellipse([(cx - r) * s, (cy - r) * s, (cx + r) * s, (cy + r) * s], outline=col, width=w)
+            d.line(P((0.35, 0.62), (0.76, 0.12)), fill=col, width=w)  # blades
+            d.line(P((0.65, 0.62), (0.24, 0.12)), fill=col, width=w)
+            r = s * 0.045
+            d.ellipse([0.5 * s - r, 0.43 * s - r, 0.5 * s + r, 0.43 * s + r], fill=col)  # pivot
+        elif name == "link":  # two chain links, drawn flat and turned
+            w = max(2, int(s * 0.09))
+            for x0, x1 in ((0.04, 0.50), (0.50, 0.96)):
+                d.rounded_rectangle([x0 * s, 0.34 * s, x1 * s, 0.66 * s], radius=s * 0.16, outline=col, width=w)
+            d.rectangle([0.40 * s, 0.30 * s, 0.60 * s, 0.70 * s], fill=(0, 0, 0, 0))  # open the inner ends
+            d.line(P((0.32, 0.5), (0.68, 0.5)), fill=col, width=w)
+            img = img.rotate(45, resample=Image.BICUBIC)
+        elif name == "check":
+            d.line(P((0.16, 0.54), (0.40, 0.78), (0.84, 0.26)), fill=col, width=max(2, int(s * 0.12)), joint="curve")
+        elif name == "film":
+            d.rounded_rectangle([0.04 * s, 0.14 * s, 0.96 * s, 0.86 * s], radius=s * 0.1, fill=col)
+            for x in (0.10, 0.78):
+                for y in (0.22, 0.43, 0.64):  # the holes along the sides
+                    d.rectangle([x * s, y * s, (x + 0.12) * s, (y + 0.13) * s], fill=(0, 0, 0, 0))
+        elif name == "picture":
+            w = max(2, int(s * 0.085))
+            d.rounded_rectangle([0.07 * s, 0.14 * s, 0.93 * s, 0.86 * s], radius=s * 0.1, outline=col, width=w)
+            d.ellipse([0.22 * s, 0.27 * s, 0.38 * s, 0.43 * s], fill=col)  # sun
+            d.polygon(P((0.13, 0.80), (0.36, 0.53), (0.49, 0.66), (0.66, 0.42), (0.87, 0.72), (0.87, 0.80)), fill=col)
+        elif name == "note":
+            w = max(2, int(s * 0.09))
+            for cx, cy in ((0.24, 0.80), (0.74, 0.72)):
+                d.ellipse([(cx - 0.15) * s, (cy - 0.12) * s, (cx + 0.15) * s, (cy + 0.12) * s], fill=col)
+            d.line(P((0.35, 0.80), (0.35, 0.18)), fill=col, width=w)
+            d.line(P((0.85, 0.72), (0.85, 0.10)), fill=col, width=w)
+            d.polygon(P((0.31, 0.16), (0.89, 0.06), (0.89, 0.25), (0.31, 0.35)), fill=col)
+        elif name == "folder":
+            w = max(2, int(s * 0.085))
+            d.line(P((0.09, 0.80), (0.09, 0.20), (0.39, 0.20), (0.48, 0.32), (0.91, 0.32), (0.91, 0.80), (0.09, 0.80),
+                     (0.09, 0.70)), fill=col, width=w, joint="curve")
+            d.line(P((0.09, 0.45), (0.91, 0.45)), fill=col, width=w)
+        elif name == "trash":
+            w = max(2, int(s * 0.085))
+            d.line(P((0.14, 0.25), (0.86, 0.25)), fill=col, width=w)  # lid
+            d.line(P((0.38, 0.25), (0.40, 0.12), (0.60, 0.12), (0.62, 0.25)), fill=col, width=w, joint="curve")
+            d.line(P((0.24, 0.31), (0.29, 0.86), (0.71, 0.86), (0.76, 0.31)), fill=col, width=w, joint="curve")
+            for x in (0.42, 0.58):  # slots
+                d.line(P((x, 0.42), (x, 0.74)), fill=col, width=max(2, int(s * 0.065)))
+        elif name.startswith("vol") or name == "mute":
+            d.rounded_rectangle([0.08 * s, 0.36 * s, 0.28 * s, 0.64 * s], radius=s * 0.03, fill=col)
+            d.polygon(P((0.24, 0.36), (0.5, 0.14), (0.5, 0.86), (0.24, 0.64)), fill=col)
+            w = max(2, int(s * 0.08))
+            if name == "mute":
+                d.line(P((0.62, 0.34), (0.9, 0.66)), fill=col, width=w)
+                d.line(P((0.62, 0.66), (0.9, 0.34)), fill=col, width=w)
+            else:
+                for i, r in enumerate((0.17, 0.33)):
+                    if i < int(name[3]):
+                        box = [(0.5 - r) * s, (0.5 - r) * s, (0.5 + r) * s, (0.5 + r) * s]
+                        d.arc(box, -48, 48, fill=col, width=w)
+        return img.resize((size, size), Image.LANCZOS)
+
+    return draw(col)
+
+
+def arrows_leave_selection(root):
+    """In text boxes, Left / Right with text selected go to the start / end of the selection, as in other Windows
+    apps. Tk on its own moves one character from wherever the cursor is."""
+    for event, edge in (("<<PrevChar>>", "sel.first"), ("<<NextChar>>", "sel.last")):
+        usual = root.tk.call("bind", "Entry", event)
+        root.tk.call("bind", "Entry", event, f"if {{[%W selection present]}} "
+                                             f"{{tk::EntrySetCursor %W [%W index {edge}]}} else {{{usual}}}")
+
+
+def place_cursor(entry, x):
+    """Focus a tk.Entry with its cursor where a click at x (in its own coordinates, also outside of it) points."""
+    i = 0 if x <= 0 else entry.index("end") if x >= entry.winfo_width() else entry.index(f"@{int(x)}")
+    entry.focus_set()
+    entry.select_from(i)  # where a Shift+click selects from
+    entry.selection_clear()
+    entry.icursor(i)
+    entry.tk.call("tk::EntrySeeInsert", entry._w)
+
+
+def click_anywhere(e):
+    """A CTkEntry's rounded border is a separate canvas that ignores clicks: make it part of the text box."""
+    def click(event):
+        if e._entry.cget("state") != "normal":
+            return None
+        PopupMenu.close_current()
+        place_cursor(e._entry, event.x - e._entry.winfo_x())
+        return "break"  # else customtkinter gives the focus to the canvas
+
+    e._canvas.bind("<Button-1>", click)
+    e._canvas.configure(cursor="xterm")
+
+
+def app_in_front():
+    """True while the window in front belongs to this app."""
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(pid))
+    return pid.value == os.getpid()
+
+
+# ---- popup menu ----------------------------------------------------------------
+class PopupMenu:
+    """A themed drop-down list drawn with plain tk (so it can match light/dark exactly).
+
+    entries: dicts with label, command, accel, checked (bool / BooleanVar), enabled (bool / callable);
+    None is a separator. Only one popup is open at a time.
+    """
+
+    current = None
+    _roots = set()
+
+    def __init__(self, root, entries, x, y, owner=None, min_width=0, flip_y=None, on_close=None, on_side=None,
+                 initial=-1, font_size=10):
+        PopupMenu.close_current()
+        self.root, self.owner, self.on_close, self.on_side = root, owner, on_close, on_side
+        self._install(root)
+        c = self.colors()
+        self.c = c
+        top = self.top = tk.Toplevel(root)
+        top.withdraw()
+        top.overrideredirect(True)
+        top.attributes("-topmost", True)
+        top.configure(bg=c["border"])
+        rounded = win11_popup_style(top, c["border"])
+        body = self.body = tk.Frame(top, bg=c["bg"], padx=5, pady=5, highlightthickness=0, takefocus=1)
+        body.pack(padx=0 if rounded else 1, pady=0 if rounded else 1, fill="both", expand=True)
+        fnt = (T.FAMILY, font_size)
+
+        self.rows = []
+        for e in entries:
+            if e is None:
+                tk.Frame(body, bg=c["sep"], height=1).pack(fill="x", padx=8, pady=4)
+                continue
+            enabled = e.get("enabled", True)
+            enabled = enabled() if callable(enabled) else bool(enabled)
+            checked = e.get("checked", False)
+            checked = checked.get() if hasattr(checked, "get") else bool(checked)
+            row = tk.Frame(body, bg=c["bg"])
+            row.pack(fill="x")
+            row.columnconfigure(1, weight=1)
+            mark = tk.Label(row, text="✓" if checked else "", width=2, bg=c["bg"], fg=c["check"],
+                            font=(T.FAMILY, font_size, "bold"))
+            text = tk.Label(row, text=e["label"], anchor="w", bg=c["bg"], font=fnt, pady=5,
+                            fg=c["fg"] if enabled else c["disabled"])
+            accel = tk.Label(row, text=e.get("accel", ""), anchor="e", bg=c["bg"], font=fnt,
+                             fg=c["muted"] if enabled else c["disabled"])
+            mark.grid(row=0, column=0, padx=(4, 2))
+            text.grid(row=0, column=1, sticky="w")
+            accel.grid(row=0, column=2, sticky="e", padx=(28 if e.get("accel") else 0, 12))
+            k = len(self.rows)
+            self.rows.append((row, (mark, text, accel), e, enabled))
+            for w in (row, mark, text, accel):
+                w.bind("<Enter>", lambda ev, k=k: self.set_active(k))
+                w.bind("<ButtonRelease-1>", lambda ev, k=k: self.activate(k))
+        if min_width:
+            tk.Frame(body, bg=c["bg"], width=max(0, min_width - 12), height=0).pack()
+
+        top.update_idletasks()
+        w, h = top.winfo_reqwidth(), top.winfo_reqheight()
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        if y + h > sh - 40 and flip_y is not None and flip_y - h > 8:
+            y = flip_y - h
+        y = max(8, min(y, sh - h - 40))
+        x = max(0, min(x, sw - w - 4))
+        top.geometry(f"+{x}+{y}")
+        top.deiconify()
+        top.lift()
+        try:
+            self.prev_focus = root.focus_get()
+        except (KeyError, tk.TclError):
+            self.prev_focus = None
+        self.active = -1
+        for key, fn in (("<Up>", lambda: self.move(-1)), ("<Down>", lambda: self.move(1)),
+                        ("<Return>", lambda: self.activate(self.active)), ("<space>", lambda: self.activate(self.active)),
+                        ("<Escape>", self.close), ("<Left>", lambda: self.side(-1)), ("<Right>", lambda: self.side(1))):
+            body.bind(key, lambda ev, fn=fn: (fn(), "break")[1])
+        body.focus_force()
+        PopupMenu.current = self
+        # the menu itself has the keyboard focus, so it notices when that goes elsewhere
+        body.bind("<FocusOut>", lambda ev: top.after(60, self._check_own_focus))
+        self._was_in_front = False
+        top.after(150, self._watch)
+        if initial >= 0:
+            self.set_active(initial)
+
+    @staticmethod
+    def colors():
+        return {
+            "bg": T.pick(T.SURFACE), "border": T.pick(T.BORDER_STRONG), "hover": T.pick(T.ACCENT_BG),
+            "fg": T.pick(T.TEXT), "muted": T.pick(T.MUTED), "disabled": T.pick(T.FAINT),
+            "sep": T.pick(T.BORDER), "check": T.pick(T.ACCENT_TEXT),
+        }
+
+    @classmethod
+    def _install(cls, root):
+        if root in cls._roots:
+            return
+        cls._roots.add(root)
+        root.bind_all("<Button-1>", cls._global_click, add="+")
+        root.bind("<Configure>", lambda e: e.widget is root and cls.close_current(), add="+")
+        root.bind("<FocusOut>", lambda e: root.after(80, cls._check_focus), add="+")
+
+    @classmethod
+    def close_current(cls):
+        if cls.current is not None:
+            cls.current.close()
+
+    @classmethod
+    def _global_click(cls, event):
+        p = cls.current
+        if p is None:
+            return
+        w = str(event.widget)
+        if w.startswith(str(p.top)) or (p.owner is not None and w.startswith(str(p.owner))):
+            return
+        p.close()
+
+    @classmethod
+    def _check_focus(cls):
+        p = cls.current
+        if p is None:
+            return
+        try:
+            focused = p.root.focus_get()
+        except (KeyError, tk.TclError):
+            focused = None
+        if focused is None:
+            p.close()
+
+    def _check_own_focus(self):
+        if PopupMenu.current is not self:
+            return
+        try:
+            focused = self.root.focus_get()
+        except (KeyError, tk.TclError):
+            focused = None
+        if focused is None or not str(focused).startswith(str(self.top)):
+            self.close()
+
+    def _watch(self):
+        """Another app came to the front (Alt+Tab, a click elsewhere, minimized): close."""
+        if PopupMenu.current is not self:
+            return
+        front = app_in_front()
+        if self._was_in_front and not front:
+            self.close()
+            return
+        self._was_in_front = self._was_in_front or front
+        self.top.after(150, self._watch)
+
+    def set_active(self, k):
+        self.active = k
+        for j, (row, labels, _e, enabled) in enumerate(self.rows):
+            bg = self.c["hover"] if j == k and enabled else self.c["bg"]
+            row.configure(bg=bg)
+            for w in labels:
+                w.configure(bg=bg)
+
+    def move(self, step):
+        k = self.active
+        for _ in range(len(self.rows)):
+            k = (k + step) % len(self.rows)
+            if self.rows[k][3]:
+                self.set_active(k)
+                return
+
+    def side(self, step):
+        if self.on_side:
+            self.on_side(step)
+
+    def activate(self, k):
+        if not (0 <= k < len(self.rows)):
+            return
+        _row, _labels, e, enabled = self.rows[k]
+        if not enabled:
+            return
+        self.close()
+        checked = e.get("checked")
+        if hasattr(checked, "set"):
+            checked.set(not checked.get())
+        if e.get("command"):
+            self.root.after(1, e["command"])
+
+    def close(self):
+        if PopupMenu.current is self:
+            PopupMenu.current = None
+        try:
+            self.top.destroy()
+        except tk.TclError:
+            pass
+        if self.prev_focus is not None:
+            try:
+                self.prev_focus.focus_set()
+            except tk.TclError:
+                pass
+        if self.on_close:
+            self.on_close()
+
+
+# ---- menu bar -------------------------------------------------------------------
+class MenuBar:
+    """File / View / Help bar whose drop-downs are PopupMenus (follow the theme, keyboard friendly)."""
+
+    def __init__(self, root):
+        self.root = root
+        self.frame = tk.Frame(root, bd=0, highlightthickness=0)
+        self.frame.pack(side="top", fill="x")
+        self.titles = []
+        self.open_index = None
+
+    def add(self, title, entries):
+        i = len(self.titles)
+        lbl = tk.Label(self.frame, text=title, padx=10, pady=4, bd=0, font=(T.FAMILY, 10), underline=0)
+        lbl.pack(side="left", padx=(6 if i == 0 else 0, 0), pady=2)
+        lbl.bind("<Button-1>", lambda e: self.toggle(i))
+        lbl.bind("<Enter>", lambda e: self._hover(i, True))
+        lbl.bind("<Leave>", lambda e: self._hover(i, False))
+        self.root.bind(f"<Alt-{title[0].lower()}>", lambda e: (self.open(i, keyboard=True), "break")[1])
+        self.titles.append((lbl, entries))
+        self.repaint()
+
+    def repaint(self, hover=None):
+        bar, on, fg = T.pick(T.BG), T.pick(T.FIELD_HOVER), T.pick(T.TEXT)
+        self.frame.configure(bg=bar)
+        for i, (lbl, _) in enumerate(self.titles):
+            lbl.configure(bg=on if i in (self.open_index, hover) else bar, fg=fg)
+
+    def toggle(self, i):
+        if self.open_index == i and PopupMenu.current is not None:
+            PopupMenu.close_current()
+        else:
+            self.open(i)
+
+    def _hover(self, i, inside):
+        if inside and PopupMenu.current is not None and self.open_index is not None and self.open_index != i:
+            self.open(i)
+        else:
+            self.repaint(hover=i if inside else None)
+
+    def open(self, i, keyboard=False):
+        lbl, entries = self.titles[i]
+        self.open_index = i
+        PopupMenu(self.root, entries, lbl.winfo_rootx(), lbl.winfo_rooty() + lbl.winfo_height() + 2, owner=lbl,
+                  on_close=self._closed, on_side=lambda step: self.open((i + step) % len(self.titles), True),
+                  initial=-1)
+        self.open_index = i  # close of the previous popup reset it
+        self.repaint()
+        if keyboard and PopupMenu.current:
+            PopupMenu.current.move(1)
+
+    def _closed(self):
+        self.open_index = None
+        self.repaint()
+
+
+# ---- dropdown --------------------------------------------------------------------
+class Dropdown(ctk.CTkFrame):
+    """Compact select box: shows the current choice, opens a themed PopupMenu.
+
+    values: list of strings or (value, label) pairs.
+    """
+
+    _chevron = None
+
+    def __init__(self, master, values, value=None, command=None, width=130, height=30, prefix=""):
+        super().__init__(master, width=width, height=height, corner_radius=8, fg_color=T.FIELD)
+        self.grid_propagate(False)
+        self.pack_propagate(False)
+        if Dropdown._chevron is None:
+            Dropdown._chevron = chevron_image()
+        self.command, self.prefix, self.state = command, prefix, "normal"
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.label = ctk.CTkLabel(self, text="", anchor="w", font=T.font(13), text_color=T.TEXT, height=height - 4)
+        self.label.grid(row=0, column=0, sticky="ew", padx=(10, 2))
+        self.chev = ctk.CTkLabel(self, text="", image=Dropdown._chevron, width=16, height=height - 4)
+        self.chev.grid(row=0, column=1, padx=(0, 8))
+        for w in (self, self.label, self.chev):
+            w.bind("<Button-1>", self._click)
+            w.bind("<Enter>", lambda e: self._hover(True))
+            w.bind("<Leave>", lambda e: self._hover(False))
+        self.set_values(values, value)
+
+    def set_values(self, values, value=None):
+        self.values = [v if isinstance(v, tuple) else (v, v) for v in values]
+        keys = [v for v, _ in self.values]
+        self.value = value if value in keys else (keys[0] if keys else None)
+        self._show()
+
+    def get(self):
+        return self.value
+
+    def set(self, value):
+        self.value = value
+        self._show()
+
+    def set_state(self, state):
+        self.state = state
+        self.label.configure(text_color=T.TEXT if state == "normal" else T.FAINT)
+        self.configure(fg_color=T.FIELD)
+
+    def _show(self):
+        label = f"{self.prefix}{next((lbl for v, lbl in self.values if v == self.value), '')}"
+        room = max(4, int((self._desired_width - 36) / 6.6))  # rough characters that fit at 12 px
+        if len(label) > room:
+            label = label[: room - 1].rstrip() + "…"
+        self.label.configure(text=label)
+
+    def _hover(self, inside):
+        if self.state == "normal":
+            self.configure(fg_color=T.FIELD_HOVER if inside else T.FIELD)
+
+    def _click(self, event=None):
+        if self.state != "normal":
+            return
+        if PopupMenu.current is not None and PopupMenu.current.owner is self:
+            PopupMenu.close_current()
+            return
+        entries = [{"label": lbl, "checked": v == self.value, "command": lambda v=v: self._choose(v)}
+                   for v, lbl in self.values]
+        current = next((i for i, (v, _) in enumerate(self.values) if v == self.value), -1)
+        top = self.winfo_rooty()
+        PopupMenu(self.winfo_toplevel(), entries, self.winfo_rootx(), top + self.winfo_height() + 4, owner=self,
+                  min_width=self.winfo_width(), flip_y=top - 4, initial=current)
+
+    def _choose(self, v):
+        changed = v != self.value
+        self.set(v)
+        if changed and self.command:
+            self.command(v)
+
+
+# ---- small pieces --------------------------------------------------------------------
+class Pill(ctk.CTkLabel):
+    def __init__(self, master, status="ready", text=None):
+        super().__init__(master, text="", height=24, corner_radius=12, font=T.font(12, "bold"))
+        self.set(status, text)
+
+    def set(self, status, text=None):
+        label, fg, bg = T.STATUS[status]
+        self.configure(text=f"  {text or label}  ", text_color=fg, fg_color=bg)
+
+
+def button(master, text, command=None, kind="secondary", width=None, height=34, **kw):
+    styles = {
+        "primary": dict(fg_color=T.ACCENT, hover_color=T.ACCENT_HOVER, text_color="#ffffff"),
+        "secondary": dict(fg_color=T.FIELD, hover_color=T.FIELD_HOVER, text_color=T.TEXT),
+        "ghost": dict(fg_color="transparent", hover_color=T.FIELD, text_color=T.MUTED),
+        "danger": dict(fg_color="transparent", hover_color=T.ERROR_BG, text_color=T.ERROR),
+    }
+    args = dict(styles[kind], text=text, command=command, height=height, corner_radius=8,
+                font=T.font(14 if height >= 34 else 13, "bold" if kind == "primary" else "normal"))
+    if width:
+        args["width"] = width
+    args.update(kw)
+    return ctk.CTkButton(master, **args)
+
+
+def work_area(win):
+    """(left, top, right, bottom) of the screen win is on, without the taskbar."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class Info(ctypes.Structure):
+            _fields_ = [("size", wintypes.DWORD), ("screen", wintypes.RECT), ("work", wintypes.RECT),
+                        ("flags", wintypes.DWORD)]
+        info = Info(size=ctypes.sizeof(Info))
+        user32 = ctypes.WinDLL("user32")
+        user32.MonitorFromWindow.restype = wintypes.HMONITOR
+        user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_void_p]
+        if user32.GetMonitorInfoW(user32.MonitorFromWindow(win.winfo_id(), 2), ctypes.byref(info)):
+            return info.work.left, info.work.top, info.work.right, info.work.bottom
+    return 0, 0, win.winfo_screenwidth(), win.winfo_screenheight()
+
+
+def _frame_sizes(win):
+    """(side border, title bar height) in real pixels."""
+    if sys.platform != "win32":
+        return 0, 0
+    import ctypes
+
+    metric = ctypes.WinDLL("user32").GetSystemMetrics
+    return metric(32) + metric(92), metric(4) + metric(33) + metric(92)  # the side frame is invisible
+
+
+SCREEN_SHARE = 0.9  # a window opens at most this much of the screen, so it never fills or overflows it
+
+
+def fit_screen(win, w, h):
+    """w, h shrunk to fit well inside the screen (without the taskbar); the window's minimum size follows."""
+    scale = win._get_window_scaling()
+    border, title = _frame_sizes(win)
+    left, top, right, bottom = work_area(win)
+    w = min(w, int((right - left - 2 * border) * SCREEN_SHARE / scale))
+    h = min(h, int((bottom - top - title) * SCREEN_SHARE / scale))
+    mw, mh = getattr(win, "_min_width", 0) or 0, getattr(win, "_min_height", 0) or 0
+    if mw > w or mh > h:
+        win.minsize(min(mw, w), min(mh, h))
+    return w, h
+
+
+def _place(win, w, h, cx, cy):
+    """Size w x h (scaled), its middle near (cx, cy) in real pixels, but all of it on the screen."""
+    w, h = fit_screen(win, w, h)
+    scale = win._get_window_scaling()
+    border, title = _frame_sizes(win)
+    left, top, right, bottom = work_area(win)
+    sw, sh = round(w * scale), round(h * scale)  # the position is in real pixels, the size in scaled ones
+    x = min(max(cx - sw // 2, left), right - sw) - border
+    y = min(max(cy - (sh + title) // 2, top), bottom - sh - title)
+    win.geometry(f"{w}x{h}+{x}+{max(top, y)}")
+
+
+def center_on(win, parent, w, h):
+    """Over the middle of parent, a little above centre."""
+    parent.update_idletasks()
+    px, py = parent.winfo_rootx(), parent.winfo_rooty()
+    pw, ph = parent.winfo_width(), parent.winfo_height()
+    sh = round(min(h, fit_screen(win, w, h)[1]) * win._get_window_scaling())
+    _place(win, w, h, px + pw // 2, py + max(sh // 2, ph // 3 + sh // 6))
+
+
+def center_screen(win, w, h):
+    """In the middle of the screen (without the taskbar). Works before the window is shown."""
+    left, top, right, bottom = work_area(win)
+    _place(win, w, h, (left + right) // 2, (top + bottom) // 2)
+
+
+def keep_on_screen(win, w, h, every=2000):
+    """Bring the window back to the middle of the screen (w x h) whenever it is shown but on no screen at all:
+    Windows sometimes restores a minimized window as maximized yet leaves it where minimized windows are kept
+    (-32000, -32000), and a window can be left on a monitor that was unplugged."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32")
+    user32.MonitorFromRect.restype = wintypes.HMONITOR
+    user32.MonitorFromRect.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
+
+    def check():
+        try:
+            if not win.winfo_exists():
+                return
+            hwnd = user32.GetParent(win.winfo_id()) or win.winfo_id()
+            if user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
+                r = wintypes.RECT()
+                user32.GetWindowRect(hwnd, ctypes.byref(r))
+                if not user32.MonitorFromRect(ctypes.byref(r), 0):  # MONITOR_DEFAULTTONULL: on no monitor
+                    user32.ShowWindow(hwnd, 1)  # SW_SHOWNORMAL: out of the broken maximized state
+                    center_screen(win, w, h)
+            win.after(every, check)
+        except Exception:
+            pass
+    win.after(every, check)
+
+
+class ChoiceDialog(ctk.CTkToplevel):
+    """Modal question with buttons: [(label, value, kind)]. .result after wait_window()."""
+
+    def __init__(self, parent, title, message, choices, width=440):
+        super().__init__(parent, fg_color=T.BG)
+        prepare_dialog(self, parent, title)
+        self.resizable(False, False)
+        self.result = None
+        card = ctk.CTkFrame(self, fg_color="transparent")
+        card.pack(fill="both", expand=True, padx=24, pady=(22, 18))
+        ctk.CTkLabel(card, text=title, font=T.font(17, "bold"), text_color=T.TEXT, anchor="w").pack(fill="x")
+        ctk.CTkLabel(card, text=message, font=T.font(14), text_color=T.MUTED, anchor="w", justify="left",
+                     wraplength=width - 50).pack(fill="x", pady=(6, 18))
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x")
+        for label, value, kind in reversed(choices):
+            button(row, label, lambda v=value: self._pick(v), kind=kind).pack(side="right", padx=(8, 0))
+        self.protocol("WM_DELETE_WINDOW", lambda: self._pick(None))
+        self.bind("<Escape>", lambda e: self._pick(None))
+        self.update_idletasks()
+        center_on(self, parent, width, self.winfo_reqheight())
+        show_dialog(self)
+
+    def _pick(self, value):
+        self.result = value
+        self.grab_release()
+        self.destroy()
+
+    @classmethod
+    def ask(cls, parent, title, message, choices, width=440):
+        d = cls(parent, title, message, choices, width)
+        parent.wait_window(d)
+        return d.result
+
+
+# ---- thumbnails ------------------------------------------------------------------------
+class ThumbLoader:
+    """Background thumbnail fetcher that keeps the UI responsive with long lists.
+
+    - Newest request first (LIFO): what just scrolled into view loads before what scrolled past.
+    - A request can carry wanted(): checked right before fetching, so rows that left the view are skipped.
+    - Downloading, decoding, cropping and rounding all happen on worker threads; the UI thread only
+      receives a finished PIL image (callback runs via call_soon).
+    - Small LRU cache of finished images.
+    """
+
+    def __init__(self, call_soon, workers=6, cache_size=500):
+        self.call_soon = call_soon
+        self.cond = threading.Condition()
+        self.stack = []
+        self.pending = {}
+        self.cache = OrderedDict()
+        self.cache_size = cache_size
+        self.stopped = False
+        for i in range(workers):
+            threading.Thread(target=self._work, name=f"thumb{i}", daemon=True).start()
+
+    def request(self, url, px_size, callback, radius=8, wanted=None):
+        """callback(PIL image of px_size) on the UI thread. Returns True if it was answered from cache."""
+        if not url:
+            return False
+        key = (url, px_size, radius)
+        with self.cond:
+            img = self.cache.get(key)
+            if img is not None:
+                self.cache.move_to_end(key)
+            elif key in self.pending:
+                self.pending[key].append((callback, wanted))
+                return False
+            else:
+                self.pending[key] = [(callback, wanted)]
+                self.stack.append(key)
+                self.cond.notify()
+                return False
+        callback(img)
+        return True
+
+    def _work(self):
+        while True:
+            with self.cond:
+                while not self.stack and not self.stopped:
+                    self.cond.wait()
+                if self.stopped:
+                    return
+                key = self.stack.pop()
+                waiters = self.pending.get(key, [])
+                try:
+                    still = any(w is None or w() for _cb, w in waiters)
+                except Exception:
+                    still = True
+                if not still:
+                    del self.pending[key]
+                    continue
+            img = self._load(*key)
+            with self.cond:
+                waiters = self.pending.pop(key, [])
+                if img is not None:
+                    self.cache[key] = img
+                    while len(self.cache) > self.cache_size:
+                        self.cache.popitem(last=False)
+            if img is not None and waiters:
+                self.call_soon(lambda w=waiters, i=img: [cb(i) for cb, _ in w])
+
+    @staticmethod
+    def _load(url, px_size, radius):
+        try:
+            w, h = px_size
+            if os.path.isabs(url):  # an own image, shown whole
+                with Image.open(url) as src:
+                    src.draft("RGB", (w * 2, h * 2))
+                    im = ImageOps.exif_transpose(src).convert("RGBA")
+                im.thumbnail((w, h), Image.LANCZOS)
+                back = Image.new("RGBA", (w, h), (12, 13, 18, 255))
+                back.alpha_composite(im, ((w - im.width) // 2, (h - im.height) // 2))
+                im = back.convert("RGB")
+            else:
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    data = r.read()
+                im = Image.open(io.BytesIO(data)).convert("RGB")
+            src_ratio, dst_ratio = im.width / im.height, w / h  # cover-crop to the target aspect ratio
+            if src_ratio > dst_ratio:
+                nw = int(im.height * dst_ratio)
+                im = im.crop(((im.width - nw) // 2, 0, (im.width + nw) // 2, im.height))
+            else:
+                nh = int(im.width / dst_ratio)
+                im = im.crop((0, (im.height - nh) // 2, im.width, (im.height + nh) // 2))
+            im = im.resize((w, h), Image.LANCZOS).convert("RGBA")
+            mask = Image.new("L", (w, h), 0)
+            ImageDraw.Draw(mask).rounded_rectangle([0, 0, w - 1, h - 1], radius=radius, fill=255)
+            im.putalpha(mask)
+            return im
+        except Exception:
+            return None
+
+    def forget(self, url):
+        """Load it again next time (an image file may have changed)."""
+        with self.cond:
+            for key in [k for k in self.cache if k[0] == url]:
+                del self.cache[key]
+
+    def shutdown(self):
+        with self.cond:
+            self.stopped = True
+            self.stack.clear()
+            self.cond.notify_all()

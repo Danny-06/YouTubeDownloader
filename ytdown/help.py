@@ -1,0 +1,174 @@
+"""In-app guide (Help > How to use) so the exe explains itself without the README."""
+
+import tkinter as tk
+import tkinter.font as tkfont
+
+import customtkinter as ctk
+
+from . import theme as T
+from .widgets import button, center_on, prepare_dialog, show_dialog
+
+GUIDE = [
+    ("Getting started", [
+        "Paste a YouTube link in the box at the top and press Add (or Enter). A video, a playlist, a channel, or "
+        "several links at once all work. Paste adds whatever is on the clipboard.",
+        "Each video gets a card in the queue. Change what you like on the card, then press Download all.",
+    ]),
+    ("Each video's settings", [
+        "Name: type the file name. Problems are shown under it while you type (characters Windows doesn't "
+        "allow, reserved names like CON, the same name as another video, or a file already in the save folder). "
+        "Before downloading you can let the app fix them or rename them yourself.",
+        "Mode: Video + audio, Video only (no sound), or Audio only.",
+        "Quality: only the resolutions the video really has. Format: MP4 · H.264 plays everywhere; MKV and "
+        "WebM keep the highest quality. For audio: MP3, M4A, Opus, WAV or FLAC.",
+        "Cover (audio only): the video thumbnail as cover art, so players like VLC show a picture. 16:9 cuts off black "
+        "bars, Square also crops to the middle, and Original keeps YouTube's picture as it is.",
+        "Thumbnail: click the picture on a card (or right-click the card) to choose your own image instead of YouTube's. "
+        "It's put in the file, for video as well as audio; WebM and WAV can't hold one. For audio it's also under "
+        "Cover, as Custom image.",
+        "Save video info in the file: writes the title, the video's link, the original title, and the channel's "
+        "name, @handle, link and ID into the file's tags. They are also in its comment, which most players show.",
+        "Audio: for videos with dubbed tracks, the language to keep.",
+        "The Defaults panel on the right is used for new videos; Apply to all in queue copies it onto every card.",
+    ]),
+    ("Playlists", [
+        "A playlist opens a window where you tick the videos you want. Filter by title, or show only available "
+        "or only unavailable videos.",
+        "Private, deleted and members-only videos can't be downloaded. Copy link (or right-click a row) copies "
+        "a video's link; Copy unavailable links copies all of them.",
+    ]),
+    ("Cutting the start and end", [
+        "Press ✂ Cut on a card. Drag the two handles on the timeline, or type exact times (1:02:15.250).",
+        "Play shows the video with sound; Play the start plays from the cut's start to its end; Play the end "
+        "plays the last few seconds before its end.",
+        "Zoom with the mouse wheel (down to single frames), Shift+wheel scrolls, Shift+drag moves a handle "
+        "finely. Trim silence finds where the sound begins and ends.",
+        "Exact starts on the exact frame but re-encodes the video (slow for long videos). Fast doesn't "
+        "re-encode, so it's quick, but the video starts at the keyframe before your start.",
+    ]),
+    ("Downloading", [
+        "Download all runs the queue one video at a time. Cancel stops; Retry continues where it stopped.",
+        "The icons on a card's picture show what's saved: film and note (video with sound), film (no sound), or a "
+        "note (audio only).",
+        "There's a pause of 5 to 10 seconds between downloads, and playlist videos are only read when they're "
+        "downloaded or cut: asking YouTube too much makes it want a sign-in. Until then their card offers the common "
+        "qualities, and takes the closest one the video has.",
+        "Files are never overwritten. Finished cards have Open and Show in folder.",
+        "The chain button on a card copies the link of the video, also after it was downloaded. Right-click a "
+        "card for Copy link, Copy title, Copy channel and Open in browser.",
+        "Change… under Save to picks the folder.",
+        "Closing the app keeps the videos still to download, with their names, settings and cuts. The next time, "
+        "they're shown without asking YouTube again; only videos whose info wasn't read yet are loaded, one by one.",
+        "File > New private window (Ctrl+Shift+N) opens a second window whose videos and settings are not kept: it "
+        "starts empty and saves nothing, and closing it deletes its partly downloaded files. Finished downloads stay "
+        "in the save folder.",
+    ]),
+    ("Keyboard", [
+        "Ctrl+Enter: download all  ·  Ctrl+Shift+N: private window  ·  Ctrl+D: dark mode  ·  Alt+F / Q / V / H: open a menu  ·  F1: this guide",
+        "In a name box: Ctrl+Z undo  ·  Ctrl+Y redo",
+        "In the cut window: Space play/pause  ·  ←/→ one frame (Shift 1 s, Ctrl 10 s)  ·  I / O mark start / end at the playhead  "
+        "·  Home / End  ·  + / − zoom",
+    ]),
+    ("When downloads stop working", [
+        "YouTube changes often, and yt-dlp (the part that talks to YouTube) is updated to keep up. Use "
+        "Help > Update yt-dlp. It's a separate file named yt-dlp next to the app, so you can also replace it "
+        "with the newest 'yt-dlp' (platform-independent) file from github.com/yt-dlp/yt-dlp/releases.",
+        "\"Sign in to confirm you're not a bot\" means YouTube is limiting this computer for a while, "
+        "usually after many requests. The queue stops by itself then; wait a while before going on. Videos that couldn't be read because of it say "
+        "Not loaded: use Retry on the card, or Retry failed in the Queue menu.",
+        "If some formats are missing, put deno.exe (from deno.com) next to the app; it's used automatically.",
+    ]),
+    ("Where things are kept", [
+        "Settings: %APPDATA%\\YouTubeDownloader\\settings.json (Help > Open settings folder).",
+        "yt-dlp: the file yt-dlp next to the app (Help > Open app folder).",
+    ]),
+]
+
+
+class GuideText(ctk.CTkFrame):
+    """The guide as one text block: scrolling moves drawn text, not dozens of label widgets."""
+    STEP = 70  # px per wheel notch, as in the queue
+
+    def __init__(self, parent):
+        super().__init__(parent, fg_color="transparent")
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.scale = self._get_widget_scaling()
+        self.fonts = []  # kept: Tk drops a font once nothing holds it
+        self.text = tk.Text(self, wrap="word", bd=0, highlightthickness=0, cursor="arrow", padx=0, pady=0,
+                            insertwidth=0, width=1, height=1, font=self._font(12))
+        self.text.grid(row=0, column=0, sticky="nsew")
+        self.bar = ctk.CTkScrollbar(self, command=self.text.yview, button_color=T.FIELD_HOVER,
+                                    button_hover_color=T.BORDER_STRONG, fg_color="transparent")
+        self.bar.grid(row=0, column=1, sticky="ns", padx=(8, 0))
+        self.text.configure(yscrollcommand=self.bar.set)
+        px = self.px
+        self.text.tag_config("title", font=self._font(18, "bold"), spacing3=px(8))
+        self.text.tag_config("head", font=self._font(14, "bold"), spacing1=px(18), spacing3=px(6))
+        self.text.tag_config("p", spacing2=px(2), spacing3=px(10))
+        self.text.insert("end", "How to use YouTube Downloader\n", "title")
+        for title, paragraphs in GUIDE:
+            self.text.insert("end", title + "\n", "head")
+            for p in paragraphs:
+                self.text.insert("end", p + "\n", "p")
+        self.text.delete("end-1c")
+        self.text.configure(state="disabled")
+        self.paint()
+        self.text.bind("<MouseWheel>", self.wheel)
+
+    def px(self, n):
+        return round(n * self.scale)
+
+    def _font(self, size, weight="normal"):
+        self.fonts.append(tkfont.Font(family=T.FAMILY, size=-self.px(size), weight=weight))
+        return self.fonts[-1]
+
+    def paint(self):
+        self.text.configure(bg=T.pick(T.BG), fg=T.pick(T.TEXT), selectbackground=T.pick(T.ACCENT),
+                            selectforeground="#ffffff", inactiveselectbackground=T.pick(T.ACCENT))
+        self.text.tag_config("head", foreground=T.pick(T.ACCENT_TEXT))
+
+    def _set_appearance_mode(self, mode_string):
+        super()._set_appearance_mode(mode_string)
+        if hasattr(self, "text"):
+            self.paint()
+
+    def move(self, amount):
+        self.text.yview_scroll(round(amount), "pixels")
+
+    def wheel(self, event):
+        self.move(-event.delta / 120 * self.px(self.STEP))
+        return "break"
+
+    def page(self, direction):
+        self.move(direction * self.text.winfo_height() * 0.9)
+
+
+class GuideWindow(ctk.CTkToplevel):
+    def __init__(self, parent):
+        super().__init__(parent, fg_color=T.BG)
+        prepare_dialog(self, parent, "How to use")
+        self.minsize(560, 420)
+        center_on(self, parent, 720, 680)
+        box = self.guide = GuideText(self)
+        box.pack(fill="both", expand=True, padx=(18, 6), pady=(14, 0))
+        row = ctk.CTkFrame(self, fg_color="transparent")
+        row.pack(fill="x", padx=18, pady=14)
+        button(row, "Close", self.close, kind="primary", width=90).pack(side="right")
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.bind("<Escape>", lambda e: self.close())
+        for key, action in {"<Up>": lambda: box.move(-box.px(box.STEP)), "<Down>": lambda: box.move(box.px(box.STEP)),
+                            "<Prior>": lambda: box.page(-1), "<Next>": lambda: box.page(1),
+                            "<Home>": lambda: box.text.yview_moveto(0),
+                            "<End>": lambda: box.text.yview_moveto(1)}.items():
+            # on the text too, where these keys would move its (hidden) cursor instead
+            self.bind(key, lambda e, act=action: act() if e.widget is not box.text else None)
+            box.text.bind(key, lambda e, act=action: [act(), "break"][1])
+        show_dialog(self)
+
+    def close(self):
+        self.grab_release()
+        self.destroy()
+
+
+__all__ = ["GuideWindow", "GUIDE"]

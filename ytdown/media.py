@@ -1,0 +1,1090 @@
+"""Media access for the cut editor, all through the bundled ffmpeg (no extra dependencies).
+
+- Source: what the editor needs about one video: duration, frame rate, a low-resolution video stream
+  for frames and playback, a small audio stream, and YouTube's storyboard sprite sheets.
+- FrameGrabber: one exact frame at a time, newest request wins (dragging asks for many).
+- Storyboard: YouTube's preview sprite sheets: instant, low-resolution frames for the filmstrip.
+- AudioTrack: downloads the small audio stream once (in 10 MB ranges, which YouTube serves at full
+  speed), then builds a waveform envelope from it. Playback reads the same local file, so seeking is
+  instant.
+- Player: plays from any point with sound. Audio goes to Windows' waveOut; video frames are shown
+  when the audio clock reaches them, so picture and sound stay in sync.
+"""
+
+import ctypes
+import http.client
+import io
+import math
+import os
+import re
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from array import array
+from ctypes import wintypes
+
+from PIL import Image
+
+from . import engine as E
+
+NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+PEAKS_PER_SEC = 100  # waveform resolution: one peak every 10 ms
+AUDIO_RATE = 44100
+
+
+def _ffmpeg():
+    return E.find_ffmpeg() or "ffmpeg"
+
+
+class RangeProxy:
+    """Local HTTP server that ffmpeg reads YouTube streams through.
+
+    ffmpeg asks for open-ended ranges ("bytes=4644076-"), which YouTube throttles to about playback speed, so a
+    seek could take seconds before the first frame. The proxy asks YouTube for bounded chunks instead (served at
+    full speed) and passes them on as one response.
+    """
+
+    GIVE_UP = 30  # seconds without a single byte before a stream counts as lost
+
+    _server = None
+    _lock = threading.Lock()
+    _streams = {}  # key -> [url, headers, size, relink]
+
+    @classmethod
+    def url_for(cls, url, headers, relink=None):
+        """A 127.0.0.1 URL serving `url`, or None when the proxy can't run."""
+        with cls._lock:
+            if cls._server is None:
+                try:
+                    cls._server = cls._start()
+                except OSError:
+                    cls._server = False
+            if not cls._server:
+                return None
+            import hashlib
+
+            key = hashlib.sha1(url.encode("utf-8", "replace")).hexdigest()[:20]
+            if key not in cls._streams:
+                cls._streams[key] = [url, dict(headers or {}), None, relink]
+            elif relink:  # the newest Cut window's source (an earlier one may be closed)
+                cls._streams[key][3] = relink
+            return f"http://127.0.0.1:{cls._server.server_address[1]}/{key}"
+
+    @classmethod
+    def _start(cls):
+        import http.client
+        import http.server
+
+        streams = cls._streams
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_HEAD(self):
+                self._serve(body=False)
+
+            def do_GET(self):
+                self._serve(body=True)
+
+            def _serve(self, body):
+                entry = streams.get(self.path.lstrip("/"))
+                if entry is None:
+                    self.send_error(404)
+                    return
+                url, headers, size, relink = entry
+                relinks = 0
+
+                def refused(ex):
+                    """YouTube refused the link: True when there's a working one now (entry updated)."""
+                    nonlocal url, headers, relinks
+                    if getattr(ex, "code", 0) not in (403, 410) or not relink or relinks >= 3:
+                        return False
+                    relinks += 1
+                    new = relink(url)
+                    if not new:
+                        return False
+                    url, headers = new
+                    entry[0], entry[1] = url, headers
+                    return True
+
+                deadline = time.monotonic() + cls.GIVE_UP
+                while size is None:
+                    try:
+                        size = entry[2] = cls._size(url, headers)
+                    except Exception as ex:
+                        if refused(ex):
+                            deadline = time.monotonic() + cls.GIVE_UP
+                            continue
+                        if getattr(ex, "code", 0) in (403, 404, 410) or time.monotonic() > deadline:
+                            self.send_error(502)
+                            return
+                        time.sleep(0.5)
+                start, end, partial = 0, size - 1, False
+                rng = self.headers.get("Range", "")
+                if rng.startswith("bytes="):
+                    a, _, b = rng[6:].split(",")[0].partition("-")
+                    if a.strip():
+                        start = int(a)
+                        if b.strip():
+                            end = min(end, int(b))
+                    elif b.strip():  # last N bytes
+                        start = max(0, size - int(b))
+                    partial = True
+                if start >= size:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.end_headers()
+                    return
+                self.send_response(206 if partial else 200)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(end - start + 1))
+                if partial:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.end_headers()
+                if not body:
+                    return
+                pos, chunk = start, 256 * 1024  # small first chunk: the first frame comes quickly
+                failing_since = None
+                while pos <= end:
+                    before = pos
+                    last = min(end, pos + chunk - 1)
+                    fatal = False
+                    try:
+                        req = urllib.request.Request(url, headers={**headers, "Range": f"bytes={pos}-{last}"})
+                        with urllib.request.urlopen(req, timeout=15) as r:
+                            if r.status != 206 and pos > 0:
+                                raise OSError("range ignored")
+                            while pos <= last:
+                                piece = r.read(min(64 * 1024, last - pos + 1))
+                                if not piece:
+                                    break  # cut short: ask again from here
+                                try:
+                                    self.wfile.write(piece)
+                                except OSError:
+                                    return  # ffmpeg hung up (it seeked or was stopped)
+                                pos += len(piece)
+                    except urllib.error.HTTPError as ex:
+                        if refused(ex):
+                            failing_since = None
+                            continue
+                        fatal = ex.code in (403, 404, 410)  # the link expired: retrying won't help
+                    except (OSError, http.client.HTTPException):
+                        pass  # connection to YouTube lost: retry from pos
+                    if pos > before:
+                        failing_since = None
+                        if pos > last:
+                            chunk = min(chunk * 2, 4 * 1024 * 1024)
+                        continue
+                    failing_since = failing_since or time.monotonic()
+                    if fatal or time.monotonic() - failing_since > cls.GIVE_UP:
+                        return
+                    time.sleep(0.5)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True, name="range-proxy").start()
+        return server
+
+    @staticmethod
+    def _size(url, headers):
+        req = urllib.request.Request(url, headers={**headers, "Range": "bytes=0-0"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            cr = r.headers.get("Content-Range", "")
+            if "/" in cr and cr.rsplit("/", 1)[1].strip().isdigit():
+                return int(cr.rsplit("/", 1)[1])
+            length = r.headers.get("Content-Length")
+            if length and r.status == 200:
+                return int(length)
+        raise RuntimeError("unknown size")
+
+
+def _stream(url, headers, src=None):
+    """(ffmpeg input args, url to pass to -i): through the range proxy for web streams.
+    With src, a link YouTube refuses is replaced (see Source.relink)."""
+    if not url.startswith("http"):
+        return [], url
+    local = RangeProxy.url_for(url, headers, src.relink if src is not None else None)
+    if local:
+        return [], local
+    args = ["-headers", "".join(f"{k}: {v}\r\n" for k, v in (headers or {}).items())] if headers else []
+    return args, url
+
+
+def _run(args, **kw):
+    return subprocess.Popen([_ffmpeg(), "-nostdin", "-hide_banner", "-loglevel", "error", *args],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                            creationflags=NO_WINDOW, **kw)
+
+
+def fetch_to_file(url, headers, path, total=None, on_progress=None, alive=lambda: True, chunk=10 * 1024 * 1024,
+                  relink=None):
+    """Download url to path in byte ranges (YouTube serves ranged requests at full speed).
+    relink(url) -> (url, headers) or None: a working link when YouTube refuses this one."""
+    got = relinks = 0
+    with open(path, "wb") as f:
+        while alive():
+            req = urllib.request.Request(url, headers={**(headers or {}), "Range": f"bytes={got}-{got + chunk - 1}"})
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    data = r.read()
+                    if total is None:
+                        cr = r.headers.get("Content-Range", "")
+                        if "/" in cr and cr.rsplit("/", 1)[1].isdigit():
+                            total = int(cr.rsplit("/", 1)[1])
+            except urllib.error.HTTPError as ex:
+                if ex.code == 416:  # asked past the end: finished
+                    break
+                if ex.code in (403, 410) and relink and relinks < 3:
+                    relinks += 1
+                    new = relink(url)
+                    if new:
+                        url, headers = new
+                        continue
+                raise
+            if not data:
+                break
+            f.write(data)
+            got += len(data)
+            if total and on_progress:
+                on_progress(min(0.99, got / total))
+            if len(data) < chunk or (total and got >= total):
+                break
+    return got
+
+
+def temp_path(suffix):
+    fd, path = tempfile.mkstemp(prefix="ytdl-preview-", suffix=suffix)
+    os.close(fd)
+    return path
+
+
+def remove_later(path):
+    """Delete a temp file once nothing holds it any more (ffmpeg may still be closing it)."""
+    def remove():
+        for _ in range(20):
+            try:
+                os.remove(path)
+                return
+            except FileNotFoundError:
+                return
+            except OSError:
+                time.sleep(0.5)
+    threading.Thread(target=remove, daemon=True).start()
+
+
+# ---- source ------------------------------------------------------------------------------------
+class Source:
+    def __init__(self, duration, fps, video, audio, headers=None, width=16, height=9, storyboard=None,
+                 audio_size=None, title="", video_size=None, video_end=None):
+        self.duration, self.fps = float(duration or 0), float(fps or 30)
+        self.video_end = video_end or self.duration  # the picture may end a little before the sound
+        self.video, self.audio, self.headers = video, audio, headers or {}
+        self.width, self.height = width or 16, height or 9
+        self.storyboard = storyboard
+        self.audio_size = audio_size
+        self.video_size = video_size
+        self.title = title
+        self.page = None  # the video's YouTube link, to read fresh stream links if these stop working
+        self.available_at = 0  # YouTube serves only the start of the streams until then (the time of its ad)
+        self._relink_lock = threading.Lock()
+        self._relinked = -1e9
+        self._old = {}  # earlier links -> "video" / "audio"
+
+    def relink(self, url):
+        """YouTube refused url: (a working link, headers) for the same stream, or None. Before available_at,
+        that's waiting for it; after, it's reading the video again for fresh links (at most every 20 s)."""
+        wait = self.available_at - time.time()
+        if wait > 0:
+            time.sleep(min(wait, 120) + 0.5)
+            return url, self.headers
+        with self._relink_lock:
+            kind = "video" if url == self.video else "audio" if url == self.audio else self._old.get(url)
+            if kind is None:
+                return None
+            current = getattr(self, kind)
+            if current != url:  # already replaced
+                return current, self.headers
+            if not self.page or time.monotonic() - self._relinked < 20:
+                return None
+            self._relinked = time.monotonic()
+            try:
+                E.forget_read(self.page)
+                new = fetch_source(self.page)
+            except Exception:
+                return None
+            if not new.video:
+                return None
+            for k in ("video", "audio"):
+                if getattr(self, k):
+                    self._old[getattr(self, k)] = k
+            self.video, self.headers, self.available_at = new.video, new.headers, new.available_at
+            if new.audio:
+                self.audio = new.audio
+            wait = self.available_at - time.time()
+        if wait > 0:  # the fresh links have their own wait
+            time.sleep(min(wait, 120) + 0.5)
+        return getattr(self, kind), self.headers
+
+    @property
+    def aspect(self):
+        return self.width / self.height if self.height else 16 / 9
+
+    def snap(self, t):
+        """Nearest frame time."""
+        return max(0.0, min(self.duration, round(t * self.fps) / self.fps))
+
+
+def stream_length(f, reported):
+    """Exact length of a stream (YouTube puts it in the link), or None. The reported one is in whole seconds."""
+    m = re.search(r"[?&/]dur[=/]([0-9]+[.][0-9]+)", (f or {}).get("url") or "")
+    length = float(m.group(1)) if m else 0
+    return length if length > 0 and (not reported or abs(length - reported) <= 3) else None
+
+
+def fetch_source(url):
+    """Read a YouTube video's streams. Raises on failure (message via engine.clean_error)."""
+    info = E.read_raw(url)
+    formats = info.get("formats") or []
+    headers = info.get("http_headers") or {}
+    duration = info.get("duration") or 0
+
+    def https(f):
+        return f.get("protocol") in ("https", "http") and f.get("url")
+
+    videos = [f for f in formats if https(f) and f.get("vcodec") not in (None, "none") and f.get("height")]
+    # Low resolution is plenty for a preview and keeps seeking fast; prefer H.264 (cheap to decode).
+    def vkey(f):
+        h = f.get("height") or 0
+        return (abs(h - 360) if h <= 480 else 1000 + h, 0 if (f.get("vcodec") or "").startswith("avc") else 1)
+    video = min(videos, key=vkey) if videos else None
+    audios = [f for f in formats if https(f) and f.get("acodec") not in (None, "none")
+              and f.get("vcodec") in (None, "none")]
+    audio = min(audios, key=lambda f: f.get("abr") or f.get("tbr") or 999) if audios else None
+    if audio is None and video is not None and video.get("acodec") not in (None, "none"):
+        audio = video
+    if video is None:
+        raise RuntimeError("No preview stream is available for this video.")
+    fps = video.get("fps") or 30
+    sb = None
+    boards = [f for f in formats if (f.get("format_id") or "").startswith("sb") and f.get("fragments")]
+    if boards:
+        best = max(boards, key=lambda f: (f.get("width") or 0) * (f.get("height") or 0))
+        sb = Storyboard(best, headers, duration)
+    video_end = stream_length(video, duration)
+    duration = max(video_end or 0, stream_length(audio, duration) or 0) if video_end else duration
+    src = Source(duration, fps, video["url"], audio["url"] if audio else None,
+                 dict(video.get("http_headers") or headers), video.get("width") or 16, video.get("height") or 9,
+                 sb, (audio or {}).get("filesize") or (audio or {}).get("filesize_approx"),
+                 info.get("title") or "", video.get("filesize") or video.get("filesize_approx"), video_end)
+    src.page = url
+    src.available_at = max([f.get("available_at") or 0 for f in (video, audio) if f] or [0])
+    return src
+
+
+def local_source(path):
+    """Source for a local file (tests, and videos that are already downloaded)."""
+    proc = subprocess.run([_ffmpeg(), "-hide_banner", "-i", path], capture_output=True, text=True,
+                          errors="replace", creationflags=NO_WINDOW)
+    m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", proc.stderr)
+    duration = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else 0
+    v = re.search(r"Video: .*?, (\d{2,5})x(\d{2,5}).*?, ([\d.]+) fps", proc.stderr)
+    w, h, fps = (int(v.group(1)), int(v.group(2)), float(v.group(3))) if v else (16, 9, 30)
+    return Source(duration, fps, path, path if "Audio:" in proc.stderr else None, None, w, h, None,
+                  os.path.getsize(path), os.path.basename(path))
+
+
+# ---- single frames ---------------------------------------------------------------------------------
+def grab_frame(src, t, size, keyframe=False, timeout=20):
+    """One frame at time t (exact unless keyframe=True), fitted into size=(w, h). PIL image or None.
+    From the end of the picture on, it's the last frame."""
+    t = max(0.0, min(t, src.video_end - 1 / src.fps))
+    img, ended = _grab(src, t, size, keyframe, timeout)
+    if ended and not keyframe and t > src.video_end - 3:  # the picture ends earlier than it says
+        for back in (0.3, 1, 2, 4):
+            img, ended = _grab(src, max(0.0, t - back), size, False, timeout)
+            if not ended:
+                break
+    return img
+
+
+def _grab(src, t, size, keyframe, timeout):
+    """(image or None, whether there is no picture at t or later)"""
+    w, h = size
+    if not keyframe:
+        t = max(0.0, t - 0.25 / src.fps)  # ffmpeg returns the first frame at or after t
+    args = []
+    if keyframe:
+        args += ["-skip_frame", "nokey"]
+    pre, url = _stream(src.video, src.headers, src)
+    timeout += max(0.0, src.available_at - time.time())  # the proxy waits that long if YouTube refuses before
+    args += [*pre, "-ss", f"{t:.4f}", "-i", url, "-frames:v", "1", "-an",
+             "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease", "-c:v", "bmp", "-f", "image2pipe",
+             "pipe:1"]
+    proc = _run(args)
+    try:
+        data, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return None, False
+    if not data:
+        return None, True
+    try:
+        img = Image.open(io.BytesIO(data))
+        img.load()
+        return img.convert("RGB"), False
+    except Exception:
+        return None, False
+
+
+class FrameGrabber:
+    """Background exact-frame loader. request() replaces any waiting request (dragging sends many)."""
+
+    def __init__(self, src, call_soon):
+        self.src, self.call_soon = src, call_soon
+        self.cv = threading.Condition()
+        self.want = None
+        self.alive = True
+        self.busy = False
+        threading.Thread(target=self._work, daemon=True, name="frames").start()
+
+    def request(self, t, size, callback):
+        with self.cv:
+            self.want = (t, size, callback)
+            self.cv.notify()
+
+    def _work(self):
+        while True:
+            with self.cv:
+                while self.alive and self.want is None:
+                    self.cv.wait()
+                if not self.alive:
+                    return
+                t, size, cb = self.want
+                self.want = None
+                self.busy = True
+            img = grab_frame(self.src, t, size)
+            with self.cv:
+                self.busy = False
+                stale = self.want is not None
+            if not stale and self.alive:
+                self.call_soon(cb, t, img)
+
+    def close(self):
+        with self.cv:
+            self.alive = False
+            self.cv.notify()
+
+
+# ---- storyboard / filmstrip tiles ---------------------------------------------------------------
+class Storyboard:
+    """YouTube's preview sprite sheets: a grid of small frames per image, one frame every few seconds."""
+
+    def __init__(self, fmt, headers, duration):
+        self.cols, self.rows = fmt.get("columns") or 1, fmt.get("rows") or 1
+        self.tile = (fmt.get("width") or 160, fmt.get("height") or 90)
+        self.headers = headers
+        self.sheets = []  # (start, duration, url)
+        start = 0.0
+        for frag in fmt["fragments"]:
+            d = frag.get("duration") or (duration / max(1, len(fmt["fragments"])))
+            self.sheets.append((start, d, frag["url"]))
+            start += d
+        self.cache = {}
+        n = self.cols * self.rows
+        fps = fmt.get("fps")
+        self.per = 1 / fps if fps else self.sheets[0][1] / n  # seconds per picture
+        # the last sheet is only as big as its pictures need
+        self.last = max(1, min(n, round(duration * fps) - n * (len(self.sheets) - 1))) if fps and duration else n
+
+    def locate(self, t):
+        """(sheet index, tile index) for time t."""
+        for i, (start, d, _url) in enumerate(self.sheets):
+            if t < start + d or i == len(self.sheets) - 1:
+                k = int(max(0.0, t - start) / self.per) if self.per > 0 else 0
+                return i, min(k, (self.last if i == len(self.sheets) - 1 else self.cols * self.rows) - 1)
+        return 0, 0
+
+    def sheet(self, i):
+        img = self.cache.get(i)
+        if img is None:
+            req = urllib.request.Request(self.sheets[i][2], headers={"User-Agent": self.headers.get(
+                "User-Agent", "Mozilla/5.0")})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                img = Image.open(io.BytesIO(r.read()))
+                img.load()
+            img = img.convert("RGB")
+            self.cache[i] = img
+        return img
+
+    def frame(self, t):
+        i, k = self.locate(t)
+        img = self.sheet(i)
+        if i == len(self.sheets) - 1:
+            w, h = self.tile
+        else:
+            w, h = img.width // self.cols, img.height // self.rows
+        x, y = (k % self.cols) * w, (k // self.cols) * h
+        return img.crop((x, y, x + w, y + h))
+
+
+class TileLoader:
+    """Filmstrip tiles: storyboard frames when YouTube has them, else keyframes via ffmpeg.
+
+    LIFO with a wanted() check, like the thumbnail loader: the tiles of the current view load first and
+    tiles that scrolled away are skipped.
+    """
+
+    def __init__(self, src, call_soon, workers=3):
+        self.src, self.call_soon = src, call_soon
+        self.cv = threading.Condition()
+        self.stack = []
+        self.pending = set()
+        self.cache = {}
+        self.alive = True
+        for _ in range(1 if src.storyboard else workers):
+            threading.Thread(target=self._work, daemon=True, name="tiles").start()
+
+    def key(self, t):
+        sb = self.src.storyboard
+        if sb is not None:
+            return sb.locate(t)
+        return round(t, 1)
+
+    def get(self, t, size, callback, wanted):
+        k = self.key(t)
+        img = self.cache.get((k, size))
+        if img is not None:
+            return img
+        with self.cv:
+            if (k, size) not in self.pending:
+                self.pending.add((k, size))
+                self.stack.append((k, t, size, callback, wanted))
+                self.cv.notify()
+        return None
+
+    def _work(self):
+        while True:
+            with self.cv:
+                while self.alive and not self.stack:
+                    self.cv.wait()
+                if not self.alive:
+                    return
+                k, t, size, cb, wanted = self.stack.pop()
+            img = None
+            if wanted():
+                try:
+                    if self.src.storyboard is not None:
+                        img = self.src.storyboard.frame(t)
+                    else:
+                        img = grab_frame(self.src, t, (size[0] * 2, size[1] * 2), keyframe=True)
+                    if img is not None:
+                        img = img.resize(size, Image.LANCZOS) if img.size != size else img
+                except Exception:
+                    img = None
+            with self.cv:
+                self.pending.discard((k, size))
+            if img is not None:
+                self.cache[(k, size)] = img
+                self.call_soon(cb)
+
+    def close(self):
+        with self.cv:
+            self.alive = False
+            self.cv.notify_all()
+
+
+# ---- audio: download, waveform ------------------------------------------------------------------
+class AudioTrack:
+    """The small audio stream as a local file, plus its waveform (peak per 10 ms, 0..32767)."""
+
+    MAX_DOWNLOAD = 200 * 1024 * 1024  # ~9 hours of preview audio; longer videos get no waveform
+
+    def __init__(self, src, call_soon, on_progress):
+        self.src, self.call_soon, self.on_progress = src, call_soon, on_progress
+        self.path = None
+        self.peaks = array("H")
+        self.levels = []  # mip levels: levels[k][i] = max of peaks[i * 2**k:(i + 1) * 2**k]
+        self.done = False
+        self.error = None
+        self.alive = True
+        self._tmp = None
+        threading.Thread(target=self._work, daemon=True, name="audio").start()
+
+    def _work(self):
+        try:
+            if self.src.audio is None:
+                raise RuntimeError("This video has no audio track.")
+            if self.src.audio.startswith("http"):
+                if (self.src.audio_size or 0) > self.MAX_DOWNLOAD:
+                    raise RuntimeError("This video is too long for a waveform")
+                self.path = self._download()
+            else:
+                self.path = self.src.audio
+            if self.alive:
+                self._envelope()
+            self.done = True
+            self.call_soon(self.on_progress, "done", 1.0)
+        except Exception as ex:
+            self.error = str(ex) or "Couldn't load the audio"
+            self.call_soon(self.on_progress, "error", 0.0)
+
+    def _download(self):
+        """YouTube now and then refuses a link (HTTP 403) that works a moment later, or after reading the video
+        again: try again, then with fresh links, before giving up."""
+        path = self._tmp = temp_path(".audio")
+        for attempt in range(3):
+            try:
+                fetch_to_file(self.src.audio, self.src.headers, path, self.src.audio_size,
+                              lambda f: self.call_soon(self.on_progress, "download", f), lambda: self.alive,
+                              relink=self.src.relink)
+                return path
+            except (OSError, http.client.HTTPException) as ex:
+                if not self.alive:
+                    raise
+                code = getattr(ex, "code", None)
+                if attempt == 2 or code in (403, 404, 410):  # relink already tried what can be tried
+                    raise RuntimeError(f"Couldn't load the waveform (YouTube refused it, HTTP {code})"
+                                       if code else "Couldn't load the waveform (the connection failed)") from ex
+                time.sleep((1, 3)[attempt])
+
+    def _envelope(self):
+        rate = 2000  # plenty for an envelope; 20 samples per 10 ms peak
+        step = rate // PEAKS_PER_SEC
+        proc = _run(["-i", self.path, "-vn", "-ac", "1", "-ar", str(rate), "-f", "s16le", "pipe:1"])
+        dur = self.src.duration or 1
+        last_report = time.time()
+        rest = b""
+        try:
+            while self.alive:
+                data = proc.stdout.read(rate * 2 * 4)  # 4 s of audio
+                if not data:
+                    break
+                data = rest + data
+                usable = len(data) - len(data) % (step * 2)
+                rest = data[usable:]
+                samples = array("h")
+                samples.frombytes(data[:usable])
+                hi = [max(samples[i:i + step]) for i in range(0, len(samples), step)]
+                lo = [min(samples[i:i + step]) for i in range(0, len(samples), step)]
+                self.peaks.extend(min(32767, max(a, -b)) for a, b in zip(hi, lo))
+                if time.time() - last_report > 0.5:
+                    last_report = time.time()
+                    self._build_levels()
+                    self.call_soon(self.on_progress, "waveform", min(0.99, len(self.peaks) / PEAKS_PER_SEC / dur))
+        finally:
+            proc.kill()
+        self._build_levels()
+
+    def _build_levels(self):
+        levels = [self.peaks]
+        cur = self.peaks
+        while len(cur) > 1:
+            if len(cur) % 2:
+                cur = cur + array("H", [cur[-1]])
+            cur = array("H", map(max, cur[0::2], cur[1::2]))
+            levels.append(cur)
+        self.levels = levels
+
+    def column_peaks(self, t0, t1, columns):
+        """Peak (0..1) for each of `columns` pixel columns covering t0..t1; None where not loaded yet."""
+        levels = self.levels
+        if not levels or columns <= 0 or t1 <= t0:
+            return [None] * max(0, columns)
+        per_col = (t1 - t0) * PEAKS_PER_SEC / columns  # base peaks per column
+        k = max(0, min(len(levels) - 1, int(math.log2(per_col)) if per_col >= 1 else 0))
+        lvl = levels[k]
+        scale = PEAKS_PER_SEC / (1 << k)
+        out = []
+        n = len(lvl)
+        for c in range(columns):
+            a = int((t0 + (t1 - t0) * c / columns) * scale)
+            b = max(a + 1, int((t0 + (t1 - t0) * (c + 1) / columns) * scale))
+            if a >= n or a < 0:
+                out.append(None)
+                continue
+            out.append(max(lvl[a:min(b, n)]) / 32767)
+        return out
+
+    def find_sound(self, threshold_db=-40, min_sound=0.15):
+        """(first, last) time with sound, or None. Short clicks under min_sound seconds are ignored."""
+        p = self.peaks
+        if not p:
+            return None
+        thr = int(32767 * 10 ** (threshold_db / 20))
+        need = max(1, int(min_sound * PEAKS_PER_SEC))
+        first = last = None
+        run = 0
+        for i, v in enumerate(p):
+            run = run + 1 if v > thr else 0
+            if run >= need:
+                first = i - need + 1
+                break
+        run = 0
+        for i in range(len(p) - 1, -1, -1):
+            run = run + 1 if p[i] > thr else 0
+            if run >= need:
+                last = i + need
+                break
+        if first is None or last is None:
+            return None
+        return first / PEAKS_PER_SEC, last / PEAKS_PER_SEC
+
+    def close(self):
+        self.alive = False
+        if self._tmp:
+            remove_later(self._tmp)
+
+
+# ---- audio output (Windows waveOut) ----------------------------------------------------------------
+class _WAVEFORMATEX(ctypes.Structure):
+    _fields_ = [("wFormatTag", wintypes.WORD), ("nChannels", wintypes.WORD), ("nSamplesPerSec", wintypes.DWORD),
+                ("nAvgBytesPerSec", wintypes.DWORD), ("nBlockAlign", wintypes.WORD),
+                ("wBitsPerSample", wintypes.WORD), ("cbSize", wintypes.WORD)]
+
+
+class _WAVEHDR(ctypes.Structure):
+    pass
+
+
+_WAVEHDR._fields_ = [("lpData", ctypes.c_void_p), ("dwBufferLength", wintypes.DWORD),
+                     ("dwBytesRecorded", wintypes.DWORD), ("dwUser", ctypes.c_size_t),
+                     ("dwFlags", wintypes.DWORD), ("dwLoops", wintypes.DWORD),
+                     ("lpNext", ctypes.POINTER(_WAVEHDR)), ("reserved", ctypes.c_size_t)]
+
+
+class _MMTIME(ctypes.Structure):
+    _fields_ = [("wType", wintypes.UINT), ("u", ctypes.c_uint32 * 2)]
+
+
+class WaveOut:
+    """Minimal PCM output: write() queues 16-bit stereo buffers; played() is the sample clock."""
+
+    WHDR_DONE = 1
+    TIME_SAMPLES = 2
+
+    def __init__(self, rate=AUDIO_RATE, channels=2, buffers=6):
+        self.winmm = ctypes.windll.winmm
+        self.rate, self.channels = rate, channels
+        fmt = _WAVEFORMATEX(1, channels, rate, rate * channels * 2, channels * 2, 16, 0)
+        self.handle = wintypes.HANDLE()
+        res = self.winmm.waveOutOpen(ctypes.byref(self.handle), wintypes.UINT(-1 & 0xFFFFFFFF), ctypes.byref(fmt),
+                                     0, 0, 0)
+        if res != 0:
+            raise RuntimeError(f"No audio output (waveOut error {res})")
+        self.slots = []  # (header, buffer)
+        self.max_slots = buffers
+        self.closed = False
+        self.lock = threading.RLock()  # the UI thread pauses / closes while the audio thread writes
+
+    def write(self, data, alive=lambda: True):
+        while alive():
+            with self.lock:
+                if self.closed:
+                    return False
+                self._recycle()
+                if len(self.slots) < self.max_slots:
+                    buf = ctypes.create_string_buffer(data, len(data))
+                    hdr = _WAVEHDR()
+                    hdr.lpData = ctypes.cast(buf, ctypes.c_void_p)
+                    hdr.dwBufferLength = len(data)
+                    size = ctypes.sizeof(_WAVEHDR)
+                    self.winmm.waveOutPrepareHeader(self.handle, ctypes.byref(hdr), size)
+                    self.winmm.waveOutWrite(self.handle, ctypes.byref(hdr), size)
+                    self.slots.append((hdr, buf))
+                    return True
+            time.sleep(0.005)
+        return False
+
+    def _recycle(self):
+        size = ctypes.sizeof(_WAVEHDR)
+        keep = []
+        for hdr, buf in self.slots:
+            if hdr.dwFlags & self.WHDR_DONE:
+                self.winmm.waveOutUnprepareHeader(self.handle, ctypes.byref(hdr), size)
+            else:
+                keep.append((hdr, buf))
+        self.slots = keep
+
+    def pending(self):
+        with self.lock:
+            if self.closed:
+                return 0
+            self._recycle()
+            return len(self.slots)
+
+    def pause(self):
+        with self.lock:
+            if not self.closed:
+                self.winmm.waveOutPause(self.handle)
+
+    def resume(self):
+        with self.lock:
+            if not self.closed:
+                self.winmm.waveOutRestart(self.handle)
+
+    def set_volume(self, v):
+        """0..1, applies at once (also to sound already queued)."""
+        level = int(max(0.0, min(1.0, v)) * 0xFFFF)
+        with self.lock:
+            if not self.closed:
+                self.winmm.waveOutSetVolume(self.handle, wintypes.DWORD(level | (level << 16)))
+
+    def played(self):
+        """Samples actually played so far."""
+        with self.lock:
+            if self.closed:
+                return 0
+            t = _MMTIME()
+            t.wType = self.TIME_SAMPLES
+            self.winmm.waveOutGetPosition(self.handle, ctypes.byref(t), ctypes.sizeof(t))
+            return t.u[0]
+
+    def close(self):
+        with self.lock:
+            if self.closed:
+                return
+            self.closed = True
+            self.winmm.waveOutReset(self.handle)
+            self._recycle()
+            for hdr, _buf in self.slots:
+                self.winmm.waveOutUnprepareHeader(self.handle, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR))
+            self.slots = []
+            self.winmm.waveOutClose(self.handle)
+
+
+# ---- playback ------------------------------------------------------------------------------------
+class Player:
+    """Plays t0..t1 with sound. The UI loop calls update(), frame_due() and position(); the rest is threads.
+
+    Playback only runs while there is picture and sound to play. When either runs dry (the network is slow or a
+    connection dropped) everything pauses, `buffering` is True, and it carries on by itself once there's enough
+    again. A stream that ends too early is reopened where it stopped.
+    """
+
+    BUFFER = 0.7  # seconds of video decoded before playing / resuming
+    AUDIO_BUFFER = 0.2  # seconds of sound queued before playing / resuming
+    RETRIES = 5  # reopening a stream this often without getting anything new: give up
+
+    def __init__(self, src, audio_path, t0, t1, size, volume=1.0):
+        """audio_path: local copy of the sound, or None to stream it from src.audio."""
+        self.volume = volume
+        self.src, self.t0 = src, t0
+        self.t1 = min(t1 if t1 is not None else src.duration, src.duration)
+        self.size = size
+        fps = src.fps or 25
+        self.FPS = max(1, int(round(fps if fps <= 31 else fps / 2)))  # 50/60 fps sources: every second frame
+        self.frames = queue.Queue(maxsize=self.FPS * 4)
+        self.alive = True
+        self.buffering = True  # waiting for data (shown as "Loading…")
+        self.video_done = False
+        self.error = None  # the picture stream was lost for good
+        self.dropped = 0
+        self.wave = None
+        self.written = 0  # samples handed to the sound card
+        self.audio_eof = True  # nothing more will be written
+        self.audio_drained = True  # and all of it was played
+        self._wall = True  # the clock is the wall clock (no sound, or the sound is over)
+        self._base_pos, self._base_wall = t0, time.perf_counter()
+        self._procs = []
+        path = audio_path or src.audio
+        if path:
+            try:
+                self.wave = WaveOut()
+                self.wave.set_volume(volume)
+                self.wave.pause()  # update() starts it once there is enough of everything
+                self.audio_eof = self.audio_drained = self._wall = False
+            except Exception:
+                self.wave = None  # no sound device: play without sound
+        if self.wave is not None:
+            threading.Thread(target=self._audio, args=(path,), daemon=True, name="play-audio").start()
+        threading.Thread(target=self._video, daemon=True, name="play-video").start()
+
+    # ---- streams (threads) -----------------------------------------------------------------------
+    def _open(self, args, **kw):
+        proc = _run(args, **kw)
+        self._procs.append(proc)
+        if not self.alive:
+            proc.kill()
+        return proc
+
+    def _pieces(self, path, args, block, unit, seconds, **kw):
+        """Decoded data from t0 on in blocks of up to `block` bytes (always whole `unit`s), reopening the stream
+        when it ends too early. seconds(bytes so far) says how far that is. Returns False when it was lost."""
+        total = fails = 0
+        end = min(self.t1, self.src.duration) - 1.5  # the reported length is rounded: it may really end earlier
+        while self.alive:
+            t = self.t0 + seconds(total)
+            pre, url = _stream(path, self.src.headers, self.src)
+            proc = self._open([*pre, "-ss", f"{t:.4f}", "-i", url, "-t", f"{self.t1 - t:.4f}", *args], **kw)
+            got = 0
+            try:
+                while self.alive:
+                    data = proc.stdout.read(block)
+                    whole = len(data) - len(data) % unit
+                    if whole:
+                        got += whole
+                        total += whole
+                        yield data[:whole]
+                    if len(data) < block:
+                        break
+            finally:
+                proc.kill()
+                proc.wait()
+                proc.stdout.close()
+                if proc in self._procs:
+                    self._procs.remove(proc)
+            if self.t0 + seconds(total) >= end and total:
+                return True
+            fails = 0 if got else fails + 1
+            if fails >= self.RETRIES or not path.startswith("http"):
+                return False
+            time.sleep(min(2.0, 0.25 * (fails + 1)))
+        return True
+
+    def _audio(self, path):
+        args = ["-vn", "-ac", "2", "-ar", str(AUDIO_RATE), "-f", "s16le", "pipe:1"]
+        try:
+            for data in self._pieces(path, args, AUDIO_RATE // 20 * 4, 4, lambda n: n / 4 / AUDIO_RATE):
+                if not self.wave.write(data, lambda: self.alive):
+                    break
+                self.written += len(data) // 4
+        except Exception:
+            pass
+        finally:
+            self.audio_eof = True
+            while self.alive and self.wave.pending():
+                time.sleep(0.02)
+            self.audio_drained = True
+
+    def _video(self):
+        w, h = self.size
+        size = w * h * 3
+        args = ["-an", "-vf", f"fps={self.FPS},scale={w}:{h}:force_original_aspect_ratio=decrease,"
+                              f"pad={w}:{h}:-1:-1:color=black", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]
+        pieces = self._pieces(self.src.video, args, size, size, lambda n: n / size / self.FPS, bufsize=size * 2)
+        i = 0
+        complete = False
+        try:
+            while True:
+                try:
+                    data = next(pieces)
+                except StopIteration as stop:
+                    complete = bool(stop.value)
+                    break
+                pts = self.t0 + i / self.FPS
+                i += 1
+                img = Image.frombuffer("RGB", (w, h), data, "raw", "RGB", 0, 1)
+                while self.alive:
+                    try:
+                        self.frames.put((pts, img), timeout=0.05)
+                        break
+                    except queue.Full:
+                        continue
+        except Exception as ex:
+            self.error = str(ex)
+        finally:
+            if not complete and self.alive and self.error is None:
+                self.error = "The connection was lost"
+            self.video_done = True
+
+    # ---- clock (UI thread) -----------------------------------------------------------------------
+    def update(self):
+        """Call from the UI loop: pauses when data runs out, resumes when there's enough again."""
+        if not self.alive:
+            return
+        now = time.perf_counter()
+        if not self._wall and self.audio_drained:
+            # the sound is over (it is often a little shorter than the picture): go on without it
+            self._base_pos, self._base_wall = self.t0 + self.written / AUDIO_RATE, now
+            self._wall = True
+        need = not self.video_done and self.frames.qsize() < (max(1, int(self.FPS * self.BUFFER)) if self.buffering
+                                                              else 1)
+        if not self._wall and not self.audio_eof:
+            ahead = (self.written - self.wave.played()) / AUDIO_RATE
+            need = need or ahead < (self.AUDIO_BUFFER if self.buffering else 0.005)
+        if need == self.buffering:
+            return
+        if need:
+            if self._wall:
+                self._base_pos += now - self._base_wall
+            else:
+                self.wave.pause()
+        else:
+            self._base_wall = now
+            if self.wave is not None:
+                self.wave.resume()
+        self.buffering = need
+
+    def set_volume(self, v):
+        self.volume = v
+        if self.wave is not None:
+            try:
+                self.wave.set_volume(v)
+            except Exception:
+                pass
+
+    def position(self):
+        """Current playback time (the sound card's clock while there is sound)."""
+        if not self._wall:
+            pos = self.t0 + self.wave.played() / AUDIO_RATE
+        elif self.buffering:
+            pos = self._base_pos
+        else:
+            pos = self._base_pos + time.perf_counter() - self._base_wall
+        return min(self.t1, pos)
+
+    def next_due_in(self):
+        """Seconds until the next queued frame is due (for scheduling the UI loop)."""
+        try:
+            pts = self.frames.queue[0][0]
+        except IndexError:
+            return 0.015
+        return max(0.0, pts - self.position())
+
+    def frame_due(self):
+        """Latest decoded frame whose time has come (drops late ones), or None."""
+        now = self.position()
+        due = None
+        while True:
+            try:
+                pts, img = self.frames.queue[0]
+            except IndexError:
+                break
+            if pts > now + 0.5 / self.FPS:
+                break
+            try:
+                if due is not None:
+                    self.dropped += 1
+                due = self.frames.get_nowait()
+            except queue.Empty:
+                break
+        return due
+
+    def finished(self):
+        if self.video_done and self.frames.empty() and (self.audio_drained or self.error):
+            return True
+        return self.position() >= self.t1 - 0.01
+
+    def stop(self):
+        self.alive = False
+        for p in list(self._procs):
+            try:
+                p.kill()
+            except Exception:
+                pass
+        if self.wave is not None:
+            try:
+                self.wave.close()
+            except Exception:
+                pass
+
+
+__all__ = ["Source", "fetch_source", "local_source", "grab_frame", "FrameGrabber", "Storyboard", "TileLoader",
+           "AudioTrack", "WaveOut", "Player", "PEAKS_PER_SEC"]

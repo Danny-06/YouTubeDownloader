@@ -1,0 +1,39 @@
+@echo off
+rem Builds dist\YouTubeDownloader.exe (one file, ffmpeg included) and puts the latest official yt-dlp
+rem release next to it as dist\yt-dlp. yt-dlp is not inside the exe: replace that file (or use
+rem Help > Update yt-dlp in the app) to update it without rebuilding.
+setlocal
+cd /d "%~dp0"
+
+if not exist .venv\Scripts\python.exe (
+    python -m venv .venv || goto :fail
+)
+.venv\Scripts\python.exe -m pip install --upgrade "yt-dlp[default]" imageio-ffmpeg pyinstaller customtkinter pillow || goto :fail
+
+if not exist build mkdir build
+rem the exe must contain every module yt-dlp uses, but not yt-dlp itself
+.venv\Scripts\python.exe make_ytdlp_deps.py || goto :fail
+for /f "delims=" %%F in ('.venv\Scripts\python.exe -c "import imageio_ffmpeg;print(imageio_ffmpeg.get_ffmpeg_exe())"') do copy /y "%%F" build\ffmpeg.exe >nul || goto :fail
+
+.venv\Scripts\pyinstaller.exe --noconfirm --clean --onefile --windowed ^
+    --name YouTubeDownloader ^
+    --add-binary "build\ffmpeg.exe;." ^
+    --icon icon.ico ^
+    --add-data "icon.ico;." ^
+    --add-data "icon.png;." ^
+    --collect-data yt_dlp_ejs ^
+    --collect-data customtkinter ^
+    --exclude-module imageio_ffmpeg ^
+    --exclude-module yt_dlp ^
+    ytdl_app.py || goto :fail
+
+rem the official platform-independent yt-dlp release (checked against its SHA-256 list)
+.venv\Scripts\python.exe -c "from ytdown import ytdlp_loader as L; L.download(r'dist\yt-dlp'); print('yt-dlp', L.latest_version())" || goto :fail
+
+echo.
+echo Built: %~dp0dist\YouTubeDownloader.exe  (keep dist\yt-dlp next to it)
+exit /b 0
+
+:fail
+echo Build failed.
+exit /b 1

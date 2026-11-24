@@ -1,0 +1,1411 @@
+﻿"""Main window: add bar, queue of video cards, defaults panel, activity log."""
+
+import json
+import os
+import queue
+import random
+import re
+import threading
+import time
+import tkinter as tk
+import webbrowser
+from collections import deque
+from tkinter import filedialog
+
+import customtkinter as ctk
+import yt_dlp
+
+from . import engine as E
+from . import names as N
+from . import ytdlp_loader
+from . import theme as T
+from .playlist import PlaylistDialog
+from .queue_store import PENDING, STOPPED, QueueStore
+from .queue_view import EDITABLE, Item, VirtualQueue, ellipsize
+from .widgets import (ChoiceDialog, Dropdown, MenuBar, PopupMenu, ThumbLoader, arrows_leave_selection, button, center_on, dark_titlebar, frozen, keep_on_screen,
+                      center_screen, click_anywhere, prepare_dialog, set_window_icon, show_dialog)
+
+APP_NAME = "YouTube Downloader"
+MIN_SIZE = (980, 740)  # it opens at this size; the defaults panel needs it in audio mode
+SETTINGS_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "YouTubeDownloader")
+SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
+PAUSE = (5.0, 10.0)  # seconds between two downloads, what yt-dlp recommends for YouTube
+DEFAULT_QUALITIES = ("Best", "2160p", "1440p", "1080p", "720p", "480p", "360p")
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_settings(data):
+    try:
+        os.makedirs(SETTINGS_DIR, exist_ok=True)
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    except Exception:
+        pass
+
+
+def default_download_dir():
+    d = os.path.join(os.path.expanduser("~"), "Downloads")
+    return d if os.path.isdir(d) else os.path.expanduser("~")
+
+
+def pick_quality(default, heights):
+    if default == "Best" or not heights:
+        return "Best"
+    d = int(default.rstrip("p"))
+    fits = [h for h in heights if h <= d]
+    return f"{fits[0]}p" if fits else f"{heights[-1]}p"
+
+
+class NameDialog(ctk.CTkToplevel):
+    """Before downloading: these videos will get a different name than typed. Fix, review, or cancel."""
+
+    SHOWN = 6
+
+    def __init__(self, parent, items, width=620):
+        super().__init__(parent, fg_color=T.BG)
+        prepare_dialog(self, parent, "File names")
+        self.resizable(False, False)
+        self.result = None
+        n = len(items)
+        card = ctk.CTkFrame(self, fg_color="transparent")
+        card.pack(fill="both", expand=True, padx=24, pady=(22, 18))
+        ctk.CTkLabel(card, text=f"{n} video{'s' if n != 1 else ''} will be saved under a different name",
+                     font=T.font(17, "bold"), text_color=T.TEXT, anchor="w").pack(fill="x")
+        ctk.CTkLabel(card, text="Characters Windows doesn't allow, and names already used in the save folder or by "
+                                "another video in the queue, are adjusted automatically. Or rename them yourself.",
+                     font=T.font(13), text_color=T.MUTED, anchor="w", justify="left",
+                     wraplength=width - 50).pack(fill="x", pady=(6, 12))
+        box = ctk.CTkFrame(card, fg_color=T.SURFACE, corner_radius=10, border_width=1, border_color=T.BORDER)
+        box.pack(fill="x")
+        for i, it in enumerate(items[:self.SHOWN]):
+            row = ctk.CTkFrame(box, fg_color="transparent")
+            row.pack(fill="x", padx=14, pady=(10 if i == 0 else 4, 0))
+            typed = f"{it.filename.strip() or '(empty)'}.{E.final_ext(it.settings)}"
+            ctk.CTkLabel(row, text=ellipsize(typed, 70), font=T.font(13), text_color=T.MUTED, anchor="w").pack(
+                fill="x")
+            ctk.CTkLabel(row, text="→  " + ellipsize(it.final_name, 70), font=T.font(13, "bold"),
+                         text_color=T.TEXT, anchor="w").pack(fill="x")
+            reason = it.name_problems[0].split(";")[0]
+            ctk.CTkLabel(row, text=reason, font=T.font(12), text_color=T.WARN, anchor="w", justify="left",
+                         wraplength=width - 90).pack(fill="x")
+        if n > self.SHOWN:
+            ctk.CTkLabel(box, text=f"and {n - self.SHOWN} more…", font=T.font(13), text_color=T.MUTED,
+                         anchor="w").pack(fill="x", padx=14, pady=(6, 0))
+        ctk.CTkFrame(box, fg_color="transparent", height=10).pack()
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", pady=(16, 0))
+        button(row, "Fix and download", lambda: self._pick("fix"), kind="primary").pack(side="right", padx=(8, 0))
+        button(row, "Let me rename them", lambda: self._pick("review"), kind="secondary").pack(side="right",
+                                                                                             padx=(8, 0))
+        button(row, "Cancel", lambda: self._pick(None), kind="ghost", width=80).pack(side="right")
+        self.protocol("WM_DELETE_WINDOW", lambda: self._pick(None))
+        self.bind("<Escape>", lambda e: self._pick(None))
+        self.update_idletasks()
+        center_on(self, parent, width, self.winfo_reqheight())
+        show_dialog(self)
+
+    def _pick(self, value):
+        self.result = value
+        self.grab_release()
+        self.destroy()
+
+    @classmethod
+    def ask(cls, parent, items):
+        d = cls(parent, items)
+        parent.wait_window(d)
+        return d.result
+
+
+# ---- main window -----------------------------------------------------------------
+class App:
+    def __init__(self, root, private=False):
+        self.root = root
+        self.private = private  # nothing from this window is saved: not its videos, not its settings
+        arrows_leave_selection(root)
+        s = load_settings()
+        fields = E.Settings.__dataclass_fields__
+        self.defaults = E.Settings(**{k: v for k, v in (s.get("defaults") or {}).items() if k in fields})
+        self.defaults.audio_lang = None
+        self.outdir = s.get("outdir") if s.get("outdir") and os.path.isdir(s.get("outdir")) else default_download_dir()
+        self.dark = tk.BooleanVar(value=s.get("dark", True))
+        self.log_open = tk.BooleanVar(value=s.get("log_open", True))
+        self.preview_volume = float(s.get("preview_volume", 80))
+        ctk.set_appearance_mode("dark" if self.dark.get() else "light")
+        # CustomTkinter hides and shows the whole window to recolour its title bar: it flickers. apply_theme does it.
+        root._deactivate_windows_window_header_manipulation = True
+
+        root.title(f"{APP_NAME} (private)" if private else APP_NAME)
+        root.minsize(*MIN_SIZE)
+        center_screen(root, *MIN_SIZE)
+        keep_on_screen(root, *MIN_SIZE)
+        root.configure(fg_color=T.BG)
+        set_window_icon(root)
+
+        self.items = []
+        self.lock = threading.Lock()
+        self.calls = queue.Queue()
+        self.to_load = deque()  # videos whose info has to be read
+        self.loader = None
+        self.blocked_run = ""  # why YouTube stopped the last run of the queue
+        self.thumbs = ThumbLoader(self.call_soon)
+        self._header_job = None
+        self._names_job = None
+        self.runner = None
+        self.cancel_flag = threading.Event()
+        self.reading = 0  # playlists being read
+        self.log_lines = []
+
+        self.build_menu()
+        self.build_layout()
+        self.apply_theme()
+        self.refresh_queue_header()
+        self.log("info", "Ready", f"Saving to {self.short_outdir()}")
+        if private:
+            self.log("info", "Private window", "its videos and settings are not kept after it's closed")
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        root.bind("<Control-Return>", lambda e: (self.download_all(), "break")[1])
+        root.bind("<Control-d>", lambda e: (self.toggle_dark(), "break")[1])
+        root.after(30, self.pump)
+        self.closing = False
+        self.store = QueueStore(SETTINGS_DIR, private)
+        self.restore_queue()
+        root.after(5000, self._autosave)
+
+    # ---- the queue between runs ---------------------------------------------------
+    def restore_queue(self):
+        """Show the videos kept from last time. Those whose info is known cost no request."""
+        items = self.store.load()
+        if not items:
+            return
+        with self.lock:
+            self.items.extend(items)
+        unread = [it for it in items if it.info is None]
+        self.log("info", f"{len(items)} video{'s' if len(items) != 1 else ''} from last time",
+                 f"{len(unread)} still to load" if unread else "")
+        self.queue.schedule_layout()
+        self.refresh_queue_header()
+        self.schedule_names()
+        self._load(unread)
+
+    def _load(self, items):
+        """Read the info of these videos, one after the other."""
+        with self.lock:
+            self.to_load.extend(items)
+            if self.to_load and self.loader is None:
+                self.loader = threading.Thread(target=self._load_work, daemon=True)
+                self.loader.start()
+
+    def _load_work(self):
+        while True:
+            with self.lock:
+                if self.closing or not self.to_load:
+                    self.loader = None
+                    return
+                it = self.to_load.popleft()
+            if it not in self.items or it.status != "fetching":
+                continue  # removed before its turn
+            try:
+                info = E.fetch_video(it.url)
+            except Exception as ex:
+                block = E.block_reason(ex)
+                self.call_soon(self._info_failed, it, E.clean_error(ex), block)
+                if block:  # asking for the rest would only make it last longer; they wait for Retry
+                    with self.lock:
+                        rest = list(self.to_load)
+                        self.to_load.clear()
+                    self.call_soon(self._not_tried, rest, block)
+            else:
+                self.call_soon(self._info_ready, it, info)
+
+    def _not_tried(self, items, block):
+        items = [it for it in items if it.status == "fetching"]
+        for it in items:
+            self._set_blocked(it, block)
+        if items:
+            self.log("warn", f"{len(items)} more not loaded", f"stopped asking: {block}")
+            self.queue.schedule()
+            self.refresh_queue_header()
+
+    def _autosave(self):
+        if not self.closing:
+            if self.store.owner:
+                self.store.save(self.items)
+            self.root.after(5000, self._autosave)
+
+    # ---- threading helpers -------------------------------------------------------
+    def call_soon(self, fn, *args):
+        self.calls.put((fn, args))
+
+    def _drain(self):
+        while True:
+            try:
+                fn, args = self.calls.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                fn(*args)
+            except tk.TclError:
+                pass
+
+    def pump(self):
+        start = time.perf_counter()
+        try:
+            while time.perf_counter() - start < 0.03:
+                fn, args = self.calls.get_nowait()
+                try:
+                    fn(*args)
+                except tk.TclError:
+                    pass
+        except queue.Empty:
+            pass
+        self.root.after(30, self.pump)
+
+    # ---- layout --------------------------------------------------------------------
+    def build_menu(self):
+        busy = lambda: bool(self.runner and self.runner.is_alive())  # noqa: E731
+        self.menubar = MenuBar(self.root)
+        self.menubar.add("File", [
+            {"label": "New private window", "command": self.new_private_window, "accel": "Ctrl+Shift+N"},
+            None,
+            {"label": "Paste links", "command": self.paste_and_add},
+            {"label": "Download all", "command": self.download_all, "accel": "Ctrl+Enter", "enabled": lambda: not busy()},
+            {"label": "Cancel downloads", "command": self.cancel_all, "enabled": busy},
+            None,
+            {"label": "Choose save folder…", "command": self.choose_folder},
+            {"label": "Open save folder", "command": self.open_folder},
+            None,
+            {"label": "Exit", "command": self.on_close, "accel": "Alt+F4"},
+        ])
+        self.menubar.add("Queue", [
+            {"label": "Apply defaults to all", "command": self.apply_defaults_to_all},
+            {"label": "Retry failed", "command": self.retry_failed},
+            None,
+            {"label": "Clear finished", "command": self.clear_finished},
+            {"label": "Remove all", "command": self.remove_all, "enabled": lambda: not busy()},
+        ])
+        self.menubar.add("View", [
+            {"label": "Dark mode", "checked": self.dark, "command": self.apply_theme, "accel": "Ctrl+D"},
+            {"label": "Activity log", "checked": self.log_open, "command": self.apply_log_visibility},
+        ])
+        self.menubar.add("Help", [
+            {"label": "How to use", "command": self.show_guide, "accel": "F1"},
+            None,
+            {"label": "Update yt-dlp…", "command": self.update_ytdlp, "enabled": lambda: not busy()},
+            {"label": "Open app folder", "command": lambda: os.startfile(ytdlp_loader.app_dir())},
+            {"label": "Open settings folder", "command": self.open_settings_folder},
+            None,
+            {"label": "yt-dlp on GitHub", "command": lambda: webbrowser.open("https://github.com/yt-dlp/yt-dlp")},
+            {"label": "About", "command": self.about},
+        ])
+        self.root.bind("<F1>", lambda e: self.show_guide())
+        self.root.bind("<Control-N>", lambda e: (self.new_private_window(), "break")[1])  # Ctrl+Shift+N
+
+    def new_private_window(self):
+        try:
+            ytdlp_loader.restart("--private")
+        except OSError as ex:
+            self.log("error", "Couldn't open a private window", str(ex))
+            return
+        self.log("info", "Opening a private window", "its videos and settings are not kept")
+
+    def build_layout(self):
+        main = self.main = ctk.CTkFrame(self.root, fg_color="transparent")
+        main.pack(fill="both", expand=True, padx=20, pady=(6, 16))
+        main.columnconfigure(0, weight=1)
+        main.rowconfigure(2, weight=1)
+
+        # Header
+        header = ctk.CTkFrame(main, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew", pady=(4, 14))
+        header.columnconfigure(1, weight=1)
+        try:
+            from PIL import Image
+
+            logo = Image.open(E.resource_path("icon.png"))
+            ctk.CTkLabel(header, text="", image=ctk.CTkImage(logo, logo, size=(40, 40))).grid(
+                row=0, column=0, rowspan=2, padx=(0, 12))
+        except Exception:
+            pass
+        ctk.CTkLabel(header, text=APP_NAME, font=T.font(22, "bold"), text_color=T.TEXT, anchor="w").grid(
+            row=0, column=1, sticky="w")
+        ctk.CTkLabel(header, text="Paste links, tune each video, download." if not self.private else
+                     "Private window: its videos and settings are not kept after it's closed.", font=T.font(13),
+                     text_color=T.MUTED, anchor="w").grid(row=1, column=1, sticky="w")
+        if self.private:
+            ctk.CTkLabel(header, text="Private", font=T.font(12, "bold"), text_color=T.ACCENT_TEXT,
+                         fg_color=T.ACCENT_BG, corner_radius=8, height=24, width=64).grid(
+                row=0, column=1, sticky="w", padx=(T.font(22, "bold").measure(APP_NAME) + 12, 0))
+        self.theme_switch = ctk.CTkSwitch(header, text="Dark mode", variable=self.dark, onvalue=True, offvalue=False,
+                                          command=self.apply_theme, font=T.font(13), text_color=T.MUTED,
+                                          progress_color=T.ACCENT, button_color="#ffffff",
+                                          button_hover_color="#f0f0f0", fg_color=T.FIELD_HOVER)
+        self.theme_switch.grid(row=0, column=2, rowspan=2, sticky="e")
+
+        # Add bar
+        add = ctk.CTkFrame(main, fg_color=T.SURFACE, corner_radius=14, border_width=1, border_color=T.BORDER)
+        add.grid(row=1, column=0, sticky="ew", pady=(0, 14))
+        add.columnconfigure(0, weight=1)
+        self.link_entry = ctk.CTkEntry(add, height=42, corner_radius=10, border_width=0,
+                                       fg_color=T.FIELD, text_color=T.TEXT, font=T.font(14),
+                                       placeholder_text="Paste a YouTube link — a video, a playlist or a channel")
+        self.link_entry.grid(row=0, column=0, sticky="ew", padx=(12, 8), pady=12)
+        click_anywhere(self.link_entry)
+        self.link_entry.bind("<Return>", lambda e: self.add_from_entry())
+        button(add, "Paste", self.paste_and_add, kind="secondary", width=80, height=42).grid(row=0, column=1, padx=(0, 8))
+        button(add, "Add", self.add_from_entry, kind="primary", width=96, height=42).grid(row=0, column=2, padx=(0, 12))
+        self.busy_row = ctk.CTkFrame(add, fg_color="transparent")
+        self.busy_bar = ctk.CTkProgressBar(self.busy_row, mode="indeterminate", height=4, width=160,
+                                           progress_color=T.ACCENT, fg_color=T.FIELD)
+        self.busy_bar.pack(side="left", padx=(0, 10))
+        self.busy_label = ctk.CTkLabel(self.busy_row, text="", font=T.font(13), text_color=T.MUTED, height=18)
+        self.busy_label.pack(side="left")
+
+        # Content: queue + activity on the left, side panel full height on the right
+        content = ctk.CTkFrame(main, fg_color="transparent")
+        content.grid(row=2, column=0, sticky="nsew")
+        content.columnconfigure(0, weight=1)
+        content.rowconfigure(0, weight=1)
+        self.build_queue(content)
+        self.build_activity(content)
+        self.build_side(content)
+
+    def build_queue(self, parent):
+        box = ctk.CTkFrame(parent, fg_color="transparent")
+        box.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
+        box.columnconfigure(0, weight=1)
+        box.rowconfigure(2, weight=1)
+        head = ctk.CTkFrame(box, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        head.columnconfigure(2, weight=1)
+        ctk.CTkLabel(head, text="Queue", font=T.font(16, "bold"), text_color=T.TEXT).grid(row=0, column=0)
+        self.count_label = ctk.CTkLabel(head, text="", font=T.font(13), text_color=T.MUTED)
+        self.count_label.grid(row=0, column=1, padx=10)
+        button(head, "Clear finished", self.clear_finished, kind="ghost", height=28, width=110).grid(row=0, column=3)
+        button(head, "Remove all", self.remove_all, kind="ghost", height=28, width=96).grid(row=0, column=4)
+
+        def empty_view(master):
+            empty = ctk.CTkFrame(master, fg_color=T.SURFACE, corner_radius=14, border_width=1,
+                                 border_color=T.BORDER, height=220)
+            ctk.CTkLabel(empty, text="Nothing in the queue yet", font=T.font(16, "bold"),
+                         text_color=T.TEXT).pack(pady=(56, 4))
+            ctk.CTkLabel(empty, text="Paste a video or playlist link above.\nEach video gets its own name, "
+                                     "quality and format.", font=T.font(13), text_color=T.MUTED,
+                         justify="center").pack(pady=(0, 56))
+            return empty
+
+        bar = self.review_bar = ctk.CTkFrame(box, fg_color=T.WARN_BG, corner_radius=10)
+        bar.columnconfigure(0, weight=1)
+        self.review_label = ctk.CTkLabel(bar, text="", font=T.font(13, "bold"), text_color=T.TEXT, anchor="w")
+        self.review_label.grid(row=0, column=0, sticky="ew", padx=(14, 8), pady=8)
+        self.review_fix_btn = button(bar, "Fix the rest automatically", self.fix_reviewed, kind="secondary",
+                                     height=30)
+        self.review_fix_btn.grid(row=0, column=1, padx=(0, 6))
+        self.review_dl_btn = button(bar, "Download now", self.download_all, kind="primary", height=30, width=120)
+        self.review_dl_btn.grid(row=0, column=2, padx=(0, 6))
+        button(bar, "Show all videos", self.end_review, kind="ghost", height=30, width=120).grid(
+            row=0, column=3, padx=(0, 8))
+
+        self.queue = VirtualQueue(box, self, empty_view)
+        self.queue.grid(row=2, column=0, sticky="nsew")
+
+    def build_side(self, parent):
+        side = ctk.CTkFrame(parent, fg_color=T.SURFACE, corner_radius=14, border_width=1, border_color=T.BORDER,
+                            width=300)
+        side.grid(row=0, column=1, rowspan=2, sticky="ns")
+        side.grid_propagate(False)
+        side.columnconfigure(0, weight=1)
+        side.rowconfigure(20, weight=1)
+        pad = {"padx": 18}
+
+        ctk.CTkLabel(side, text="Defaults for new videos", font=T.font(15, "bold"), text_color=T.TEXT,
+                     anchor="w").grid(row=0, column=0, sticky="ew", pady=(12, 8), **pad)
+
+        seg_values = {"Video + audio": "Video", "Video only": "No audio", "Audio only": "Audio"}
+        self.seg_map = {v: k for k, v in seg_values.items()}
+        self.mode_seg = ctk.CTkSegmentedButton(side, values=list(seg_values.values()), command=self._default_mode,
+                                               font=T.font(13), height=32, corner_radius=8,
+                                               fg_color=T.FIELD, unselected_color=T.FIELD,
+                                               unselected_hover_color=T.FIELD_HOVER, selected_color=T.ACCENT,
+                                               selected_hover_color=T.ACCENT_HOVER, text_color=T.TEXT)
+        self.mode_seg.set(seg_values.get(self.defaults.mode, "Video"))
+        self.mode_seg.grid(row=2, column=0, sticky="ew", pady=(0, 9), **pad)
+
+        def field(row, label, widget):
+            lbl = ctk.CTkLabel(side, text=label, font=T.font(13), text_color=T.MUTED, anchor="w", height=18)
+            lbl.grid(row=row, column=0, sticky="ew", **pad)
+            widget.grid(row=row + 1, column=0, sticky="ew", pady=(2, 7), **pad)
+            return lbl
+
+        self.d_quality = Dropdown(side, DEFAULT_QUALITIES, self.defaults.quality, command=self._default_changed,
+                                  width=264, height=32)
+        self.d_format = Dropdown(side, E.VIDEO_FORMATS, self.defaults.video_format, command=self._default_changed,
+                                 width=264, height=32)
+        self.d_aformat = Dropdown(side, E.AUDIO_FORMATS, self.defaults.audio_format, command=self._default_changed,
+                                  width=264, height=32)
+        self.d_aquality = Dropdown(side, E.AUDIO_QUALITIES, self.defaults.audio_quality,
+                                   command=self._default_changed, width=264, height=32)
+        self.video_fields = [field(3, "Max quality", self.d_quality), self.d_quality,
+                             field(5, "Video format", self.d_format), self.d_format]
+        self.format_help = ctk.CTkLabel(side, text="", font=T.font(12), text_color=T.MUTED, anchor="w",
+                                        justify="left", wraplength=260)
+        self.format_help.grid(row=7, column=0, sticky="ew", pady=(0, 10), **pad)
+        self.video_fields.append(self.format_help)
+        self.audio_fields = [field(8, "Audio format", self.d_aformat), self.d_aformat,
+                             field(10, "Audio quality", self.d_aquality), self.d_aquality]
+        self.d_cover = Dropdown(side, E.COVER_STYLES, self.defaults.cover, command=self._default_changed,
+                                width=264, height=32)
+        self.audio_fields += [field(12, "Cover art (video thumbnail)", self.d_cover), self.d_cover]
+        self.tags_var = tk.BooleanVar(value=self.defaults.tags)
+        self.tags_box = ctk.CTkCheckBox(side, text="Save video info in the file", variable=self.tags_var,
+                                        command=self._default_changed, font=T.font(13), text_color=T.TEXT,
+                                        checkbox_width=18, checkbox_height=18, corner_radius=5, border_width=2,
+                                        fg_color=T.ACCENT, hover_color=T.ACCENT_HOVER, border_color=T.BORDER_STRONG)
+        self.tags_box.grid(row=14, column=0, sticky="ew", pady=(0, 7), **pad)
+        button(side, "Apply to all in queue", self.apply_defaults_to_all, kind="secondary", height=32).grid(
+            row=15, column=0, sticky="ew", pady=(2, 0), **pad)
+
+        ctk.CTkFrame(side, fg_color=T.BORDER, height=1).grid(row=16, column=0, sticky="ew", pady=10, **pad)
+        ctk.CTkLabel(side, text="Save to", font=T.font(13), text_color=T.MUTED, anchor="w", height=18).grid(
+            row=17, column=0, sticky="ew", **pad)
+        self.folder_label = ctk.CTkLabel(side, text="", font=T.font(13), text_color=T.TEXT, anchor="w", height=22)
+        self.folder_label.grid(row=18, column=0, sticky="ew", pady=(0, 6), **pad)
+        frow = ctk.CTkFrame(side, fg_color="transparent")
+        frow.grid(row=19, column=0, sticky="ew", **pad)
+        button(frow, "Change…", self.choose_folder, kind="secondary", height=30, width=124).pack(side="left")
+        button(frow, "Open", self.open_folder, kind="ghost", height=30, width=80).pack(side="left", padx=(8, 0))
+
+        bottom = ctk.CTkFrame(side, fg_color="transparent")
+        bottom.grid(row=21, column=0, sticky="sew", pady=(6, 14), **pad)
+        bottom.columnconfigure(0, weight=1)
+        self.summary = ctk.CTkLabel(bottom, text="", font=T.font(13), text_color=T.MUTED, anchor="w")
+        self.summary.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        self.download_btn = button(bottom, "Download all", self.download_all, kind="primary", height=44)
+        self.download_btn.grid(row=1, column=0, sticky="ew")
+        self.cancel_btn = button(bottom, "Cancel", self.cancel_all, kind="danger", height=44, width=80)
+        self.cancel_btn.grid(row=1, column=1, padx=(8, 0))
+        self.cancel_btn.configure(state="disabled")
+
+        self.update_folder_label()
+        self.refresh_default_fields()
+
+    def build_activity(self, parent):
+        box = self.activity = ctk.CTkFrame(parent, fg_color=T.SURFACE, corner_radius=14, border_width=1,
+                                           border_color=T.BORDER)
+        box.grid(row=1, column=0, sticky="ew", pady=(12, 0), padx=(0, 14))
+        box.columnconfigure(0, weight=1)
+        # drag the grip on the top edge to make the log taller or shorter (double-click: back to normal)
+        grip = ctk.CTkFrame(box, height=12, fg_color="transparent", cursor="sb_v_double_arrow")
+        grip.grid(row=0, column=0, sticky="ew", padx=14, pady=(2, 0))
+        pill = ctk.CTkFrame(grip, width=44, height=4, corner_radius=2, fg_color=T.BORDER_STRONG,
+                            cursor="sb_v_double_arrow")
+        pill.place(relx=0.5, rely=0.5, anchor="center")
+        for w in (grip, pill):
+            w.bind("<ButtonPress-1>", self._log_drag_start)
+            w.bind("<B1-Motion>", self._log_drag)
+            w.bind("<ButtonRelease-1>", lambda e: self.save())
+            w.bind("<Double-Button-1>", lambda e: self.set_log_height(118))
+        head = ctk.CTkFrame(box, fg_color="transparent", height=36)
+        head.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 6))
+        head.columnconfigure(1, weight=1)
+        self.log_toggle = button(head, "", self.toggle_log, kind="ghost", height=26, anchor="w", width=150,
+                                 text_color=T.TEXT, font=T.font(14, "bold"))
+        self.log_toggle.grid(row=0, column=0, sticky="w")
+        self.log_count = ctk.CTkLabel(head, text="", font=T.font(12), text_color=T.MUTED)
+        self.log_count.grid(row=0, column=1, sticky="w")
+        button(head, "Copy", self.copy_log, kind="ghost", height=26, width=60).grid(row=0, column=2)
+        button(head, "Clear", self.clear_log, kind="ghost", height=26, width=60).grid(row=0, column=3)
+        self.log_height = 118
+        self.log_box = ctk.CTkTextbox(box, height=self.log_height, fg_color=T.FIELD, corner_radius=10, border_width=0,
+                                      font=T.font(13), text_color=T.TEXT, wrap="word", activate_scrollbars=True,
+                                      scrollbar_button_color=T.FIELD_HOVER)
+        self.log_box.configure(state="disabled")
+        self.set_log_height(load_settings().get("log_height", 118), save=False)
+        self.apply_log_visibility()
+
+    # ---- theme -----------------------------------------------------------------------
+    def toggle_dark(self):
+        self.dark.set(not self.dark.get())
+        self.apply_theme()
+
+    def apply_theme(self):
+        PopupMenu.close_current()
+        with frozen(self.root):  # shown at once when it's all recoloured
+            ctk.set_appearance_mode("dark" if self.dark.get() else "light")
+            self._after_theme()
+            self.root.update_idletasks()
+        dark_titlebar(self.root)
+
+    def _after_theme(self):
+        self.queue.layout()  # now, not at idle: it is part of the one repaint
+        self.menubar.repaint()
+        for tag, color in T.LOG_LEVELS.items():
+            self.log_box.tag_config(tag, foreground=T.pick(color))
+        self.log_box.tag_config("time", foreground=T.pick(T.FAINT))
+        self.log_box.tag_config("detail", foreground=T.pick(T.MUTED))
+        self.log_box.tag_config("msg", foreground=T.pick(T.TEXT))
+        self.save()
+
+    # ---- adding videos ------------------------------------------------------------------
+    def paste_and_add(self):
+        try:
+            text = self.root.clipboard_get()
+        except tk.TclError:
+            text = ""
+        if not text.strip():
+            self.log("warn", "Clipboard is empty")
+            return
+        self.add_links(text)
+
+    def add_from_entry(self):
+        text = self.link_entry.get()
+        if text.strip():
+            self.link_entry.delete(0, "end")
+            self.add_links(text)
+
+    def add_links(self, text):
+        urls = re.findall(r"https?://\S+", text) or [t for t in text.split() if "." in t]
+        if not urls:
+            self.log("warn", "That doesn't look like a link", ellipsize(text.strip(), 60))
+            return
+        for url in urls:
+            kind = E.classify_link(url)
+            if kind == "playlist":
+                self.read_playlist(url)
+            elif kind == "video_in_playlist":
+                choice = ChoiceDialog.ask(
+                    self.root, "This video is part of a playlist",
+                    "Download just this video, or open the playlist and choose which videos you want?",
+                    [("Cancel", None, "ghost"), ("Choose from playlist", "playlist", "secondary"),
+                     ("Just this video", "video", "primary")], width=480)
+                if choice == "video":
+                    self.add_video(E.video_url(url))
+                elif choice == "playlist":
+                    self.read_playlist(E.playlist_url(url))
+            else:
+                self.add_video(url)
+
+    def add_video(self, url, title="", channel="", duration=0, video_id="", layout=True, info=None):
+        """info: what's already known about it (then nothing is asked until it's downloaded or cut)."""
+        it = Item(url, title, channel, duration, video_id)
+        it.settings = self.defaults.copy()
+        if info is not None:
+            it.info, it.status = info, "ready"
+            it.settings.quality = pick_quality(self.defaults.quality, info.heights)
+        with self.lock:
+            self.items.append(it)
+        if info is None:
+            self._load([it])
+        if layout:
+            self.queue.schedule_layout()
+            self.refresh_queue_header()
+            self.schedule_names()
+        return it
+
+    def _info_known(self, it, info):
+        """A playlist video was read, for its download or cut."""
+        if it.info is None or it.info.full:
+            return
+        it.info = info
+        it.settings.quality = pick_quality(it.settings.quality, info.heights)
+        if it.card:
+            it.card.render()
+
+    def _info_ready(self, it, info):
+        it.info = info
+        it.title = info.title
+        it.settings.quality = pick_quality(self.defaults.quality, info.heights)
+        if not it.filename.strip():
+            it.filename = E.safe_filename(info.title)
+        it.status = "ready"
+        self.queue.set_name(it, it.filename)
+        self.refresh_queue_header()
+        self.schedule_names()
+
+    def _info_failed(self, it, message, block=""):
+        name = ellipsize(it.title or it.url, 50)
+        if block:  # about this computer, not about the video: it can be loaded later
+            self._set_blocked(it, block)
+            self.log("warn", "Not loaded", f"{name}: {message}")
+        else:
+            it.status, it.error = "unavailable", message
+            self.log("error", "Can't download", f"{name}: {message}")
+        if it.card:
+            it.card.render()
+        self.refresh_queue_header()
+
+    @staticmethod
+    def _set_blocked(it, block):
+        it.status, it.error = "blocked", f"{block}. Wait a while, then Retry."
+
+    def read_playlist(self, url):
+        self.reading += 1
+        self._update_busy()
+        self.log("info", "Reading playlist…", url)
+
+        def work():
+            try:
+                pl = E.fetch_playlist(url)
+            except Exception as ex:
+                self.call_soon(self._playlist_failed, E.clean_error(ex))
+                return
+            self.call_soon(self._playlist_ready, pl)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _playlist_failed(self, message):
+        self.reading -= 1
+        self._update_busy()
+        self.log("error", "Couldn't read playlist", message)
+
+    def _playlist_ready(self, pl):
+        self.reading -= 1
+        self._update_busy()
+        bad = len(pl.entries) - len(pl.available)
+        self.log("info", f"Playlist: {ellipsize(pl.title, 60)}",
+                 f"{len(pl.entries)} videos" + (f", {bad} unavailable" if bad else ""))
+        PlaylistDialog(self, pl, self._add_entries)
+
+    def _add_entries(self, entries):
+        for e in entries:
+            info = E.light_info(e) if e.title and E.classify_link(e.url) == "video" else None
+            self.add_video(e.url, e.title, e.channel, e.duration, e.video_id, layout=False, info=info)
+        self.queue.schedule_layout()
+        self.refresh_queue_header()
+        self.schedule_names()
+        if entries:
+            self.log("ok", f"Added {len(entries)} video{'s' if len(entries) != 1 else ''} from the playlist")
+
+    def _update_busy(self):
+        if self.reading > 0:
+            self.busy_label.configure(text="Reading playlist…" if self.reading == 1 else
+                                      f"Reading {self.reading} playlists…")
+            self.busy_row.grid(row=1, column=0, columnspan=3, sticky="w", padx=14, pady=(0, 10))
+            self.busy_bar.start()
+        else:
+            self.busy_bar.stop()
+            self.busy_row.grid_remove()
+
+    # ---- queue management -------------------------------------------------------------
+    def remove_items(self, doomed):
+        doomed = [it for it in doomed if it.status not in ("downloading", "processing")]
+        if not doomed:
+            return
+        gone = set(map(id, doomed))
+        with self.lock:
+            self.items[:] = [it for it in self.items if id(it) not in gone]
+        for it in doomed:
+            if it.status not in ("done", "unavailable"):  # may have a partial download
+                E.remove_work_dir(self.outdir, it.uid)
+        self.queue.layout()
+        self.refresh_queue_header()
+        self.schedule_names()
+
+    def remove_item(self, it):
+        self.remove_items([it])
+
+    def remove_all(self):
+        self.remove_items(list(self.items))
+
+    def clear_finished(self):
+        self.remove_items([i for i in self.items if i.status in ("done", "unavailable")])
+
+    def update_item(self, it, status=None, frac=None, detail=None):
+        if status is not None:
+            it.status = status
+        if frac is not None:
+            it.frac = frac
+        if detail is not None:
+            it.detail = detail
+        if it.card:
+            it.card.render_status()
+            it.card.refresh_controls()
+
+    def retry_item(self, it):
+        if it.status == "blocked":  # its info was never read
+            self._reload([it])
+            return
+        if it.info is None:
+            return
+        it.error = ""
+        self.update_item(it, "ready", 0.0, "")
+        self.refresh_queue_header()
+
+    def retry_failed(self):
+        for it in self.items:
+            if it.status in ("failed", "cancelled"):
+                self.retry_item(it)
+        self._reload([it for it in self.items if it.status == "blocked"])
+
+    def _reload(self, items):
+        for it in items:
+            it.error = ""
+            self.update_item(it, "fetching", 0.0, "")
+        self._load(items)
+        self.refresh_queue_header()
+
+    def refresh_queue_header(self):
+        """Coalesced: many events in a row (a 500-video playlist) cost one header update."""
+        if self._header_job is None:
+            self._header_job = self.root.after(120, self._refresh_queue_header)
+
+    def _refresh_queue_header(self):
+        self._header_job = None
+        n = len(self.items)
+        counts = {}
+        for it in self.items:
+            counts[it.status] = counts.get(it.status, 0) + 1
+        self.count_label.configure(text=f"{n} video{'s' if n != 1 else ''}" if n else "")
+        parts = []
+        for key, label in (("done", "done"), ("downloading", "downloading"), ("queued", "queued"),
+                           ("ready", "ready"), ("fetching", "loading"), ("failed", "failed"), ("cancelled", "cancelled"),
+                           ("blocked", "not loaded"), ("unavailable", "unavailable")):
+            if counts.get(key):
+                parts.append(f"{counts[key]} {label}")
+        self.summary.configure(text=" · ".join(parts) if parts else "Add videos to get started")
+        runnable = sum(counts.get(k, 0) for k in ("ready", "failed", "cancelled"))
+        running = bool(self.runner and self.runner.is_alive())
+        if running:
+            self.download_btn.configure(text="Downloading…", state="disabled")
+        else:
+            self.download_btn.configure(text=f"Download all ({runnable})" if runnable else "Download all",
+                                        state="normal" if runnable else "disabled")
+        self.cancel_btn.configure(state="normal" if running else "disabled")
+
+    # ---- defaults panel -------------------------------------------------------------------
+    def _default_mode(self, value):
+        self.defaults.mode = self.seg_map[value]
+        self.refresh_default_fields()
+        self.save()
+
+    def _default_changed(self, *_):
+        d = self.defaults
+        d.quality = self.d_quality.get()
+        d.video_format = self.d_format.get()
+        d.audio_format = self.d_aformat.get()
+        d.audio_quality = self.d_aquality.get()
+        d.tags = bool(self.tags_var.get())
+        d.cover = self.d_cover.get()
+        self.refresh_default_fields()
+        self.save()
+
+    def refresh_default_fields(self):
+        audio = self.defaults.mode == "Audio only"
+        for w in self.video_fields:
+            w.grid_remove() if audio else w.grid()
+        for w in self.audio_fields:
+            w.grid() if audio else w.grid_remove()
+        self.format_help.configure(text=E.VIDEO_FORMAT_HELP.get(self.defaults.video_format, ""))
+        self.d_aquality.set_state("disabled" if self.defaults.audio_format in E.LOSSLESS else "normal")
+        self.d_cover.set_state("disabled" if self.defaults.audio_format in E.NO_COVER_FORMATS else "normal")
+
+    def apply_defaults_to_all(self):
+        d, n = self.defaults, 0
+        for it in self.items:
+            if it.status not in ("ready", "failed", "cancelled", "queued", "fetching", "blocked"):
+                continue
+            s = it.settings
+            s.mode, s.video_format, s.audio_format, s.audio_quality, s.tags, s.cover = (
+                d.mode, d.video_format, d.audio_format, d.audio_quality, d.tags, d.cover)
+            s.quality = pick_quality(d.quality, it.info.heights) if it.info else d.quality
+            if it.card and it.info:
+                it.card.refresh_controls()
+            n += 1
+        self.schedule_names()
+        self.log("info", f"Applied defaults to {n} video{'s' if n != 1 else ''}")
+
+    def update_folder_label(self):
+        self.folder_label.configure(text=self.short_outdir())
+
+    def short_outdir(self):
+        p = self.outdir
+        home = os.path.expanduser("~")
+        if p.lower().startswith(home.lower()):
+            p = "~" + p[len(home):]
+        if len(p) > 36:  # keep the end of the path, it's the part that tells folders apart
+            parts = p.split(os.sep)
+            tail = parts[-1]
+            for part in reversed(parts[:-1]):
+                if len(part) + len(tail) + 3 > 34:
+                    break
+                tail = part + os.sep + tail
+            p = parts[0] + os.sep + "…" + os.sep + tail
+        return p
+
+    def choose_folder(self):
+        d = filedialog.askdirectory(initialdir=self.outdir, parent=self.root)
+        if d and self._folder_fits(os.path.normpath(d)):
+            self.outdir = os.path.normpath(d)
+            self.update_folder_label()
+            self.log("info", "Save folder changed", self.short_outdir())
+            self.save()
+            self.schedule_names()
+
+    def _folder_fits(self, path):
+        if not N.folder_too_long(path):
+            return True
+        ChoiceDialog.ask(self.root, "This folder's path is too long",
+                         f"It has {N.length(path)} characters, which leaves no room for file names: Windows allows "
+                         f"about 260 for folder and name together. Choose a folder with up to {N.MAX_FOLDER}.",
+                         [("OK", None, "primary")])
+        return False
+
+    def open_folder(self):
+        if os.path.isdir(self.outdir):
+            os.startfile(self.outdir)
+
+    # ---- file names ------------------------------------------------------------------------------
+    def schedule_names(self):
+        """Re-check every name soon (coalesces bursts: typing, adding a playlist)."""
+        if self._names_job is None:
+            self._names_job = self.root.after(150, self.update_names)
+
+    def update_names(self):
+        if self._names_job is not None:
+            self.root.after_cancel(self._names_job)
+            self._names_job = None
+        live = [it for it in self.items if it.status not in ("unavailable", "done")]
+        plans = N.plan([(id(it), it.filename, it.title, E.final_ext(it.settings)) for it in live], self.outdir)
+        for it in self.items:
+            p = plans.get(id(it))
+            it.name_problems = p.problems if p else []
+            it.final_name = f"{p.final}.{p.ext}" if p else ""
+            if it.card:
+                it.card.render_name_hint()
+        self.refresh_review_bar()
+        return plans
+
+    def set_filename(self, it, name):
+        self.queue.set_name(it, name)  # first, so the old name goes on the undo list
+        it.filename = name
+
+    def fix_names(self, items):
+        """Take the adjusted names (what the warning promised) as the names to use."""
+        plans = self.update_names()
+        for it in items:
+            p = plans.get(id(it))
+            if p is not None:
+                self.set_filename(it, p.final)
+        self.update_names()
+        self.log("info", f"Renamed {len(items)} video{'s' if len(items) != 1 else ''} to avoid name problems")
+
+    def start_review(self, items):
+        for it in self.items:
+            it.reviewing = False
+        for it in items:
+            it.reviewing = True
+        self.queue.set_filter(lambda it: it.reviewing)
+        self.update_names()
+
+    def end_review(self):
+        for it in self.items:
+            it.reviewing = False
+        self.queue.set_filter(None)
+        self.update_names()
+
+    def fix_reviewed(self):
+        self.fix_names([it for it in self.items if it.reviewing and it.name_problems])
+
+    def refresh_review_bar(self):
+        if self.queue.filter is None:
+            self.review_bar.grid_remove()
+            return
+        shown = [it for it in self.items if it.reviewing]
+        left = sum(1 for it in shown if it.name_problems)
+        if left:
+            self.review_label.configure(
+                text=f"⚠  Showing the {len(shown)} video{'s' if len(shown) != 1 else ''} with name problems  ·  "
+                     f"{left} left to fix")
+            self.review_fix_btn.grid()
+            self.review_dl_btn.grid_remove()
+            self.review_bar.configure(fg_color=T.WARN_BG)
+        else:
+            self.review_label.configure(text="✓  All names are fine now")
+            self.review_fix_btn.grid_remove()
+            self.review_dl_btn.grid()
+            self.review_bar.configure(fg_color=T.SUCCESS_BG)
+        self.review_bar.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+
+    # ---- downloading ---------------------------------------------------------------------------
+    def download_all(self):
+        if self.runner and self.runner.is_alive():
+            return
+        todo = [it for it in self.items if it.status in ("ready", "failed", "cancelled")]
+        if not todo or not self._folder_fits(self.outdir):
+            return
+        self.update_names()
+        bad = [it for it in todo if it.name_problems]
+        if bad:
+            choice = NameDialog.ask(self.root, bad)
+            if choice is None:
+                return
+            if choice == "review":
+                self.start_review(bad)
+                return
+            self.fix_names(bad)
+        if self.queue.filter is not None:
+            self.end_review()
+        with self.lock:
+            todo = [it for it in todo if it.status in ("ready", "failed", "cancelled")]
+            for it in todo:
+                it.status = "queued"
+        for it in todo:
+            self.update_item(it, "queued", 0.0, "Waiting…")
+        self.cancel_flag.clear()
+        self.runner = threading.Thread(target=self._run_queue, daemon=True)
+        self.runner.start()
+        self.log("info", f"Downloading {len(todo)} video{'s' if len(todo) != 1 else ''}", f"to {self.short_outdir()}")
+        self.refresh_queue_header()
+
+    def cancel_all(self):
+        if self.runner and self.runner.is_alive():
+            self.cancel_flag.set()
+            self.cancel_btn.configure(state="disabled")
+            self.log("warn", "Cancelling…")
+
+    def _run_queue(self):
+        self.blocked_run = ""
+        first = True
+        while not self.cancel_flag.is_set() and not self.blocked_run:
+            if not first and not self._pause():
+                break
+            with self.lock:
+                it = next((i for i in self.items if i.status == "queued"), None)
+                if it:
+                    it.status = "downloading"
+            if it is None:
+                break
+            first = False
+            self._download_one(it)
+        with self.lock:
+            for i in self.items:
+                if i.status == "queued":
+                    i.status = "ready"
+        self.call_soon(self._queue_finished)
+
+    def _pause(self):
+        """Wait a bit before the next download, so YouTube doesn't take us for a bot. False: there's none, or
+        cancelled."""
+        end, shown = time.monotonic() + random.uniform(*PAUSE), None
+        while True:
+            it = next((i for i in list(self.items) if i.status == "queued"), None)
+            if it is None or self.cancel_flag.is_set():
+                return False
+            left = end - time.monotonic()
+            if left <= 0:
+                return True
+            if (it, int(left)) != shown:
+                shown = (it, int(left))
+                self.call_soon(self._waiting, it, f"Waiting {int(left) + 1} s, to go easy on YouTube")
+            time.sleep(0.1)
+
+    def _waiting(self, it, text):
+        if it.status == "queued":
+            self.update_item(it, None, None, text)
+
+    def _download_one(self, it):
+        s = it.settings.copy()
+        outdir = self.outdir
+        name = N.check(it.filename or it.title or "video", max_len=N.room(outdir))[0]
+        started = time.time()
+        last = [0.0]
+        both = s.mode == "Video + audio"
+        self.call_soon(self._started, it, s)
+
+        def progress(d):
+            if self.cancel_flag.is_set():
+                raise E.DownloadCancelled("Cancelled")
+            if d["status"] != "downloading":
+                return
+            now = time.time()
+            if now - last[0] < 0.15:
+                return
+            last[0] = now
+            done = d.get("downloaded_bytes") or 0
+            total = d.get("total_bytes") or d.get("total_bytes_estimate")
+            frac = done / total if total else None
+            stream = ""
+            if both:
+                stream = "Audio · " if (d.get("info_dict") or {}).get("vcodec") == "none" else "Video · "
+            parts = [f"{E.fmt_bytes(done)} of {E.fmt_bytes(total)}" if total else E.fmt_bytes(done)]
+            if d.get("speed"):
+                parts.append(f"{E.fmt_bytes(d['speed'])}/s")
+            if d.get("eta") is not None:
+                parts.append(f"{E.fmt_duration(d['eta']) or '0:00'} left")
+            pct = f"{frac * 100:.0f}%" if frac is not None else ""
+            self.call_soon(self._progress, it, frac, stream + "  ·  ".join(parts), pct)
+
+        def postproc(d):
+            if d["status"] != "started":
+                return
+            label = {"Merger": "Merging video and audio…", "ExtractAudio": "Converting audio…",
+                     "VideoRemuxer": "Changing container…", "EmbedThumbnail": "Adding cover art…",
+                     "Metadata": "Writing tags…", "SourceTags": "Writing tags…",
+                     "VideoThumb": "Adding thumbnail…", "Cut": "Cutting…"}.get(d.get("postprocessor"))
+            if label:
+                self.call_soon(self._processing, it, label)
+
+        try:
+            if not it.info.full:  # from a playlist: read it now
+                self.call_soon(self._reading, it)
+                info = E.fetch_video(it.info.url, self.cancel_flag.is_set)
+                s.quality = pick_quality(s.quality, info.heights)
+                self.call_soon(self._info_known, it, info)
+            path = E.download(it.info.url, s, outdir, name, it.uid, progress, postproc, cut=it.cut,
+                              cut_progress=lambda f: self.call_soon(self._cut_progress, it, f),
+                              cancelled=self.cancel_flag.is_set)
+        except E.DownloadCancelled:
+            self.call_soon(self._finished, it, "cancelled", None, "Cancelled. Retry continues where it stopped.")
+        except Exception as ex:
+            block = E.block_reason(ex)
+            if block:
+                self.blocked_run = block
+                self.call_soon(self._blocked, it, block)
+            else:
+                self.call_soon(self._finished, it, "failed", None, E.clean_error(ex))
+        else:
+            self.call_soon(self._finished, it, "done", path, time.time() - started)
+
+    def _started(self, it, s):
+        it.pill_text = None
+        self.update_item(it, "downloading", 0.0, "Starting…")
+        summary = (f"{s.audio_format}" if s.mode == "Audio only" else f"{s.quality} · {s.video_format}")
+        self.log("info", f"Downloading {ellipsize(it.title, 60)}", f"{s.mode} · {summary}")
+        self.refresh_queue_header()
+
+    def _reading(self, it):
+        if it.status == "downloading":
+            self.update_item(it, None, 0.0, "Reading video info…")
+
+    def _blocked(self, it, block):
+        """YouTube refuses this computer: the video is fine as far as we know, it keeps its place."""
+        it.pill_text = None
+        self.update_item(it, "ready", 0.0, f"{block}. Wait a while, then download again.")
+        self.refresh_queue_header()
+
+    def _progress(self, it, frac, text, pct):
+        if it.status != "downloading":
+            return
+        if frac is not None:
+            it.frac = frac
+        it.detail, it.pill_text = text, (pct or None)
+        if it.card:
+            it.card.update_progress()
+
+    def _cut_progress(self, it, frac):
+        if it.status == "processing":
+            it.frac, it.detail = frac, f"Cutting…  {frac * 100:.0f}%"
+            if it.card:
+                it.card.update_progress()
+
+    def open_cutter(self, it):
+        if it.info is None:
+            return
+        from .cutter import CutDialog
+
+        CutDialog(self, it, self._cut_chosen)
+
+    def choose_thumb(self, it):
+        kinds = " ".join(f"*.{x}" for x in E.IMAGE_TYPES)
+        path = filedialog.askopenfilename(parent=self.root, title="Choose a thumbnail",
+                                          filetypes=[("Images", kinds), ("All files", "*.*")])
+        if path:
+            self.set_thumb(it, os.path.abspath(path))
+
+    def set_thumb(self, it, path):
+        if it not in self.items or it.status not in EDITABLE:  # started while the file window was open
+            self.log("warn", f"Thumbnail not changed: {ellipsize(it.title, 60)}", "It's downloading already.")
+            return
+        if path:
+            try:
+                E.check_image(path)
+            except E.BadImage:
+                ChoiceDialog.ask(self.root, "This image can't be used",
+                                 f"{os.path.basename(path)} isn't a picture this app can read. JPG, PNG, WebP, AVIF, "
+                                 "BMP, GIF and TIFF work.", [("OK", None, "primary")])
+                return
+            self.queue.forget_thumb(path)
+        it.settings.thumb = path
+        if it.card:
+            it.card.render()
+        self.log("info", f"{'Custom thumbnail set' if path else 'Custom thumbnail removed'}: {ellipsize(it.title, 60)}",
+                 os.path.basename(path))
+
+    def _cut_chosen(self, it, cut):
+        it.cut = cut
+        if it.card:
+            it.card.render()
+        if cut is None:
+            self.log("info", f"Cut removed: {ellipsize(it.title, 60)}")
+        else:
+            self.log("info", f"Cut set: {ellipsize(it.title, 60)}", cut.describe())
+
+    def _processing(self, it, label):
+        self.update_item(it, "processing", 1.0, label)
+
+    def _finished(self, it, status, path, extra):
+        if status == "done":
+            it.path = path
+            size = os.path.getsize(path) if path and os.path.exists(path) else 0
+            secs = int(extra)
+            text = f"Saved as {os.path.basename(path)}  ·  {E.fmt_bytes(size)}  ·  {secs // 60}:{secs % 60:02d}"
+            self.update_item(it, "done", 1.0, text)
+            self.log("ok", f"Done: {ellipsize(it.title, 60)}", f"{os.path.basename(path)} · {E.fmt_bytes(size)}")
+        else:
+            it.error = extra
+            self.update_item(it, status, None, extra)
+            if status == "failed":
+                self.log("error", f"Failed: {ellipsize(it.title, 60)}", extra)
+            else:
+                self.log("warn", f"Cancelled: {ellipsize(it.title, 60)}")
+        self.refresh_queue_header()
+        self.schedule_names()
+
+    def _queue_finished(self):
+        for it in self.items:
+            if it.status == "ready" and it.info and it.detail.startswith("Waiting"):
+                self.update_item(it, "ready", 0.0, "")
+        done = sum(1 for i in self.items if i.status == "done")
+        failed = sum(1 for i in self.items if i.status == "failed")
+        self.runner = None
+        self.refresh_queue_header()
+        if self.blocked_run:
+            left = sum(1 for i in self.items if i.status == "ready")
+            self.log("warn", "Queue stopped", f"{self.blocked_run}. Wait a while (up to an hour or more), then press "
+                                              f"Download all: {left} video{'s' if left != 1 else ''} waiting")
+        elif failed:
+            self.log("warn", "Queue finished", f"{done} done, {failed} failed")
+        elif not self.cancel_flag.is_set():
+            self.log("ok", "All downloads finished", f"{done} saved in {self.short_outdir()}")
+
+    # ---- activity log -----------------------------------------------------------------------------
+    def log(self, level, message, detail=""):
+        stamp = time.strftime("%H:%M:%S")
+        self.log_lines.append(f"{stamp}  {message}" + (f" — {detail}" if detail else ""))
+        box = self.log_box
+        box.configure(state="normal")
+        box.insert("end", f"{stamp}   ", "time")
+        box.insert("end", "●  ", level)
+        box.insert("end", message, "msg")
+        if detail:
+            box.insert("end", f"   {detail}", "detail")
+        box.insert("end", "\n")
+        box.see("end")
+        box.configure(state="disabled")
+        n = len(self.log_lines)
+        self.log_count.configure(text=f"{n} entr{'y' if n == 1 else 'ies'}")
+
+    def toggle_log(self):
+        self.log_open.set(not self.log_open.get())
+        self.apply_log_visibility()
+
+    def apply_log_visibility(self):
+        if self.log_open.get():
+            self.log_box.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 14))
+            self.log_toggle.configure(text="▾  Activity")
+        else:
+            self.log_box.grid_remove()
+            self.log_toggle.configure(text="▸  Activity")
+        self.save()
+
+    def _log_drag_start(self, e):
+        if not self.log_open.get():
+            self.log_open.set(True)
+            self.apply_log_visibility()
+        self._log_drag_from = (e.y_root, self.log_height)
+
+    def _log_drag(self, e):
+        y0, h0 = self._log_drag_from
+        scale = ctk.ScalingTracker.get_widget_scaling(self.log_box)
+        room = self.main.winfo_height() / scale - 420  # keep room for the add bar and at least a card
+        self.set_log_height(min(h0 + (y0 - e.y_root) / scale, max(60, room)), save=False)
+
+    def set_log_height(self, h, save=True):
+        self.log_height = int(max(60, min(h, 900)))
+        self.log_box.configure(height=self.log_height)
+        if save:
+            self.save()
+
+    def copy_log(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append("\n".join(self.log_lines))
+        self.log("info", "Log copied to the clipboard")
+
+    def clear_log(self):
+        self.log_lines.clear()
+        self.log_box.configure(state="normal")
+        self.log_box.delete("1.0", "end")
+        self.log_box.configure(state="disabled")
+        self.log_count.configure(text="")
+
+    # ---- misc ------------------------------------------------------------------------------------
+    def copy_text(self, text):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+
+    def show_guide(self):
+        from .help import GuideWindow
+
+        GuideWindow(self.root)
+
+    def open_settings_folder(self):
+        os.makedirs(SETTINGS_DIR, exist_ok=True)
+        os.startfile(SETTINGS_DIR)
+
+    def about(self):
+        where = os.path.dirname(os.path.dirname(yt_dlp.__file__))
+        source = "the yt-dlp file next to the app" if os.path.isfile(where) else where
+        ChoiceDialog.ask(self.root, APP_NAME,
+                         f"yt-dlp {yt_dlp.version.__version__}  ({source})\n"
+                         f"ffmpeg: {'built in' if E.find_ffmpeg() else 'not found'}\n"
+                         f"deno: {'found' if E.find_deno() else 'not installed (optional)'}\n\n"
+                         "When downloads stop working, use Help > Update yt-dlp.",
+                         [("Close", None, "primary")], width=480)
+
+    # ---- updating yt-dlp ---------------------------------------------------------------------------
+    def update_ytdlp(self):
+        if self.runner and self.runner.is_alive():
+            return
+        current = yt_dlp.version.__version__
+        self.log("info", "Checking for a newer yt-dlp…", f"installed: {current}")
+
+        def work():
+            try:
+                latest = ytdlp_loader.latest_version()
+            except Exception as ex:
+                self.call_soon(self.log, "error", "Couldn't check for updates", str(ex))
+                return
+            self.call_soon(self._ytdlp_checked, current, latest)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ytdlp_checked(self, current, latest):
+        if ytdlp_loader.version_key(latest) <= ytdlp_loader.version_key(current):
+            self.log("ok", "yt-dlp is up to date", current)
+            ChoiceDialog.ask(self.root, "yt-dlp is up to date", f"You have the newest version ({current}).",
+                             [("OK", None, "primary")])
+            return
+        choice = ChoiceDialog.ask(self.root, "Update yt-dlp?",
+                                  f"Version {latest} is available (you have {current}). It's downloaded from "
+                                  "the official yt-dlp releases on GitHub and checked before it's used. The app "
+                                  "restarts to switch to it.",
+                                  [("Not now", None, "ghost"), ("Update", "go", "primary")], width=480)
+        if choice != "go":
+            return
+        target = ytdlp_loader.pending_path()
+        self.log("info", f"Downloading yt-dlp {latest}…")
+
+        def work():
+            last = [0.0]
+
+            def progress(f):
+                if f - last[0] >= 0.25:
+                    last[0] = f
+                    self.call_soon(self.log, "info", f"Downloading yt-dlp… {f * 100:.0f}%")
+            try:
+                ytdlp_loader.download(target, progress)
+            except PermissionError:
+                self.call_soon(self.log, "error", "Couldn't save the update",
+                               f"No permission to write in {ytdlp_loader.app_dir()}. Move the app to a folder "
+                               "you can write to (for example Documents) and try again.")
+                return
+            except Exception as ex:
+                self.call_soon(self.log, "error", "yt-dlp update failed", str(ex))
+                return
+            self.call_soon(self._ytdlp_downloaded, latest)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ytdlp_downloaded(self, latest):
+        self.log("ok", f"yt-dlp {latest} is ready", "it's used after a restart")
+        choice = ChoiceDialog.ask(self.root, "Restart to finish", f"yt-dlp {latest} is downloaded. Restart the app "
+                                  "now to use it? The queue is kept.",
+                                  [("Later", None, "ghost"), ("Restart now", "go", "primary")])
+        if choice == "go":
+            self.on_close(ask=False, then=lambda: ytdlp_loader.restart(*(["--private"] if self.private else [])))
+
+    def save(self):
+        if not hasattr(self, "defaults") or self.private:
+            return
+        save_settings({
+            "defaults": {k: v for k, v in self.defaults.__dict__.items() if k != "audio_lang"},
+            "outdir": self.outdir,
+            "dark": self.dark.get(),
+            "log_open": self.log_open.get(),
+            "log_height": getattr(self, "log_height", 118),
+            "preview_volume": getattr(self, "preview_volume", 80),
+        })
+
+    def _confirm_close(self):
+        """Warn about videos still to download. True to close."""
+        n = sum(1 for it in self.items if it.status in PENDING)
+        running = bool(self.runner and self.runner.is_alive())
+        if not n:
+            return True
+        what = "1 video is" if n == 1 else f"{n} videos are"
+        if self.private:
+            text = (f"This is a private window: {'it is' if n == 1 else 'they are'} not kept, and partly downloaded "
+                    "files are deleted.")
+        else:
+            text = f"{'It is' if n == 1 else 'They are'} kept and will be here the next time you open the app."
+            if running:
+                text += " The download in progress stops, and can continue from there."
+        return ChoiceDialog.ask(self.root, f"{what} still to download", text,
+                                [("Keep downloading" if running else "Stay here", None, "ghost"),
+                                 ("Close", "close", "primary")], width=480) == "close"
+
+    def on_close(self, ask=True, then=None):
+        if self.closing or getattr(self, "_asking_close", False):
+            return
+        if ask:
+            self._asking_close = True
+            try:
+                if not self._confirm_close():
+                    return
+            finally:
+                self._asking_close = False
+        self.closing = True
+        self.save()  # the window's place and size, before it's hidden
+        active = [it for it in self.items if it.status in ("downloading", "processing")]
+        if self.runner and self.runner.is_alive():
+            self.cancel_flag.set()
+            self.root.withdraw()
+            self.runner.join(4)  # let it stop properly, or finish if it was about to
+        self._drain()
+        for it in active:
+            if it.status == "cancelled":
+                it.detail = it.error = STOPPED
+        if self.private:  # nothing can continue them
+            for it in self.items:
+                if it.status in PENDING:
+                    E.remove_work_dir(self.outdir, it.uid)
+        if not self.store.save(self.items):
+            self.root.deiconify()
+            choice = ChoiceDialog.ask(self.root, "The queue couldn't be saved",
+                                      f"Writing to {self.store.folder} failed. If you close now, the videos still to "
+                                      "download are forgotten.",
+                                      [("Try again", None, "primary"), ("Close anyway", "close", "ghost")], width=480)
+            if choice != "close":
+                self.closing = False
+                self.root.after(5000, self._autosave)
+                self._load([])  # go on loading
+                return
+        self.store.release()
+        self.thumbs.shutdown()
+        self.root.destroy()
+        if then:
+            then()
+
+
+def run(private=False):
+    ctk.set_default_color_theme("blue")
+    root = ctk.CTk()
+    App(root, private)
+    root.mainloop()
+
+
+__all__ = ["run", "App"]
