@@ -801,12 +801,52 @@ def keep_on_screen(win, w, h, every=2000):
                 r = wintypes.RECT()
                 user32.GetWindowRect(hwnd, ctypes.byref(r))
                 if not user32.MonitorFromRect(ctypes.byref(r), 0):  # MONITOR_DEFAULTTONULL: on no monitor
-                    user32.ShowWindow(hwnd, 1)  # SW_SHOWNORMAL: out of the broken maximized state
-                    center_screen(win, w, h)
+                    # SW_SHOWNORMAL: out of the broken maximized state. From another thread: called on this one,
+                    # Windows runs Tk's (Python) event handlers inside the call, which crashes Python.
+                    threading.Thread(target=user32.ShowWindow, args=(hwnd, 1), daemon=True).start()
+                    win.after(300, lambda: center_screen(win, w, h))
             win.after(every, check)
         except Exception:
             pass
     win.after(every, check)
+
+
+def grab_free_while_minimized(root, every=1000):
+    """A dialog's grab (it keeps the rest of the app from taking input) also eats the restore message a taskbar
+    click sends to the main window. So when the main window gets minimized from outside (Win+D, Win+M, Show
+    desktop) while a dialog is open, nothing could bring it back. While it is minimized the dialog lets go of its
+    grab; once it's back, the dialog takes it again and comes to the front."""
+    held = {"win": None}
+
+    def minimized():
+        try:
+            return root.state() == "iconic"
+        except tk.TclError:
+            return False
+
+    def check(_e=None):
+        try:
+            if minimized():
+                g = root.grab_current()
+                if g is not None and g is not root:
+                    held["win"] = g
+                    g.grab_release()
+            elif held["win"] is not None:
+                g, held["win"] = held["win"], None
+                if g.winfo_exists():
+                    g.deiconify()
+                    g.lift()
+                    _grab(g)
+        except (tk.TclError, KeyError):
+            held["win"] = None
+
+    def poll():
+        check()
+        root.after(every, poll)
+
+    for ev in ("<Unmap>", "<Map>"):
+        root.bind(ev, lambda e: check() if e.widget is root else None, add="+")
+    root.after(every, poll)
 
 
 class ChoiceDialog(ctk.CTkToplevel):

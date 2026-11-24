@@ -23,7 +23,7 @@ from . import theme as T
 from .playlist import PlaylistDialog
 from .queue_store import PENDING, STOPPED, QueueStore
 from .queue_view import EDITABLE, Item, VirtualQueue, ellipsize
-from .widgets import (ChoiceDialog, Dropdown, MenuBar, PopupMenu, ThumbLoader, arrows_leave_selection, button, center_on, dark_titlebar, frozen, keep_on_screen,
+from .widgets import (ChoiceDialog, Dropdown, MenuBar, PopupMenu, ThumbLoader, arrows_leave_selection, button, center_on, dark_titlebar, frozen, grab_free_while_minimized, keep_on_screen,
                       center_screen, click_anywhere, prepare_dialog, set_window_icon, show_dialog)
 
 APP_NAME = "YouTube Downloader"
@@ -147,6 +147,7 @@ class App:
         root.minsize(*MIN_SIZE)
         center_screen(root, *MIN_SIZE)
         keep_on_screen(root, *MIN_SIZE)
+        grab_free_while_minimized(root)
         root.configure(fg_color=T.BG)
         set_window_icon(root)
 
