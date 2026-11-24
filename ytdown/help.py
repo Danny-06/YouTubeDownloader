@@ -42,7 +42,7 @@ GUIDE = [
         "Play shows the video with sound from the playhead and stops at the end marker (from the marker on, it "
         "plays past it); Play the start plays from the cut's start to its end; Play the end plays the last few "
         "seconds before its end. The loop button (L) repeats: after the end marker, it plays again from the start "
-        "marker (after Play the end, those last seconds again).",
+        "marker, over and over.",
         "Zoom with the mouse wheel (down to single frames), Shift+wheel scrolls, Shift+drag moves a handle "
         "finely. Trim silence finds where the sound begins and ends.",
         "Exact starts on the exact frame but re-encodes the video (slow for long videos). Fast doesn't "

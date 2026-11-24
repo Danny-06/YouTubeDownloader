@@ -363,7 +363,6 @@ class CutDialog(ctk.CTkToplevel):
         self.loop_btn = button(bar, command=self.toggle_loop, **ic)
         self.loop_btn.pack(side="left", padx=(6, 0))
         self._show_loop()
-        self._loop_end_preview = False  # what a loop goes back to: the start marker, or "Play the end"'s start
         self._next = None  # the next loop pass, loading ahead
         self.time_label = ctk.CTkLabel(bar, text="", font=T.font(15, "bold"), text_color=T.TEXT)
         self.time_label.pack(side="left", padx=(14, 0))
@@ -877,7 +876,7 @@ class CutDialog(ctk.CTkToplevel):
         self._play_when_ready(lambda: self.play(self.start, self.end))
 
     def preview_end(self):
-        self._play_when_ready(lambda: self.play(max(self.start, self.end - PREVIEW_SECONDS), self.end, end_preview=True))
+        self._play_when_ready(lambda: self.play(max(self.start, self.end - PREVIEW_SECONDS), self.end))
 
     # ---- loop -----------------------------------------------------------------------------------------
     def toggle_loop(self):
@@ -894,10 +893,9 @@ class CutDialog(ctk.CTkToplevel):
                                 fg_color=T.ACCENT if on else T.FIELD, hover_color=T.ACCENT_HOVER if on else T.FIELD_HOVER)
 
     def _loop_span(self):
-        """Where the next pass plays: from the start marker (or, after "Play the end", that preview's start) to the
-        end marker, as they are now."""
-        t0 = max(self.start, self.end - PREVIEW_SECONDS) if self._loop_end_preview else self.start
-        return t0, self.end
+        """Where the next pass plays: from the start marker to the end marker, as they are now (whichever button
+        started playing)."""
+        return self.start, self.end
 
     def _prepare_loop(self):
         """Start loading the next pass while this one plays its last second, so the loop goes on without a pause."""
@@ -919,7 +917,7 @@ class CutDialog(ctk.CTkToplevel):
         if nxt is None or abs(nxt.t0 - t0) > 0.0005 or abs(nxt.t1 - t1) > 0.0005 or nxt.error:
             if nxt is not None:
                 nxt.stop()
-            self.play(t0, t1, end_preview=self._loop_end_preview)
+            self.play(t0, t1)
             return
         self.player.stop()
         self.player = nxt
@@ -953,11 +951,10 @@ class CutDialog(ctk.CTkToplevel):
     def _set_play_button(self, playing):
         self.play_btn.configure(text="Pause" if playing else "Play", image=self._icons["pause" if playing else "play"])
 
-    def play(self, t0, t1, end_preview=False):
+    def play(self, t0, t1):
         if self.src is None:
             return
         self.stop()
-        self._loop_end_preview = end_preview
         if t0 >= self.dur - 0.25:  # at the very end (often past the last picture): from the start marker
             t0 = self.start
         # the local copy once it's loaded (instant seeking), streamed sound until then
