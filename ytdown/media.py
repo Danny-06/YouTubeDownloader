@@ -189,6 +189,7 @@ class RangeProxy:
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.daemon_threads = True
+        server.handle_error = lambda request, address: None  # a player closing its connection mid-read is normal
         threading.Thread(target=server.serve_forever, daemon=True, name="range-proxy").start()
         return server
 

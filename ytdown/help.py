@@ -41,7 +41,8 @@ GUIDE = [
         "Press ✂ Cut on a card. Drag the two handles on the timeline, or type exact times (1:02:15.250).",
         "Play shows the video with sound from the playhead and stops at the end marker (from the marker on, it "
         "plays past it); Play the start plays from the cut's start to its end; Play the end plays the last few "
-        "seconds before its end.",
+        "seconds before its end. The loop button (L) repeats: after the end marker, it plays again from the start "
+        "marker (after Play the end, those last seconds again).",
         "Zoom with the mouse wheel (down to single frames), Shift+wheel scrolls, Shift+drag moves a handle "
         "finely. Trim silence finds where the sound begins and ends.",
         "Exact starts on the exact frame but re-encodes the video (slow for long videos). Fast doesn't "
@@ -67,7 +68,7 @@ GUIDE = [
     ("Keyboard", [
         "Ctrl+Enter: download all  ·  Ctrl+Shift+N: private window  ·  Ctrl+D: dark mode  ·  Alt+F / Q / V / H: open a menu  ·  F1: this guide",
         "In a name box: Ctrl+Z undo  ·  Ctrl+Y redo",
-        "In the cut window: Space play/pause  ·  ←/→ one frame (Shift 1 s, Ctrl 10 s)  ·  I / O mark start / end at the playhead  "
+        "In the cut window: Space play/pause  ·  L loop  ·  ←/→ one frame (Shift 1 s, Ctrl 10 s)  ·  I / O mark start / end at the playhead  "
         "·  Home / End  ·  + / − zoom",
     ]),
     ("When downloads stop working", [

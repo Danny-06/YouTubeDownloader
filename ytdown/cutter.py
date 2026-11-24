@@ -358,6 +358,13 @@ class CutDialog(ctk.CTkToplevel):
                                                                                                      padx=(6, 0))
         button(bar, command=lambda: self.set_playhead(self.end), image=self._icons["to_end"], **ic).pack(
             side="left", padx=(6, 0))
+        self._icons["loop_off"], self._icons["loop_on"] = icon("loop", 18, T.MUTED), icon("loop", 18, "#ffffff")
+        self.loop = bool(getattr(app, "preview_loop", False))
+        self.loop_btn = button(bar, command=self.toggle_loop, **ic)
+        self.loop_btn.pack(side="left", padx=(6, 0))
+        self._show_loop()
+        self._loop_end_preview = False  # what a loop goes back to: the start marker, or "Play the end"'s start
+        self._next = None  # the next loop pass, loading ahead
         self.time_label = ctk.CTkLabel(bar, text="", font=T.font(15, "bold"), text_color=T.TEXT)
         self.time_label.pack(side="left", padx=(14, 0))
         self.status = ctk.CTkLabel(bar, text="", font=T.font(13), text_color=T.MUTED, anchor="w")
@@ -841,8 +848,9 @@ class CutDialog(ctk.CTkToplevel):
         v = float(value)
         self.app.preview_volume = v
         self.vol_icon.configure(image=self._icons["mute" if v < 1 else "vol0" if v < 34 else "vol1" if v < 67 else "vol2"])
-        if self.player is not None:
-            self.player.set_volume(v / 100)
+        for p in (self.player, getattr(self, "_next", None)):
+            if p is not None:
+                p.set_volume(v / 100)
 
     def _toggle_mute(self):
         if self.volume.get() >= 1:
@@ -869,7 +877,55 @@ class CutDialog(ctk.CTkToplevel):
         self._play_when_ready(lambda: self.play(self.start, self.end))
 
     def preview_end(self):
-        self._play_when_ready(lambda: self.play(max(self.start, self.end - PREVIEW_SECONDS), self.end))
+        self._play_when_ready(lambda: self.play(max(self.start, self.end - PREVIEW_SECONDS), self.end, end_preview=True))
+
+    # ---- loop -----------------------------------------------------------------------------------------
+    def toggle_loop(self):
+        self.loop = not self.loop
+        if not self.loop:
+            self._drop_next()
+        self.app.preview_loop = self.loop
+        self.app.save()
+        self._show_loop()
+
+    def _show_loop(self):
+        on = self.loop
+        self.loop_btn.configure(image=self._icons["loop_on" if on else "loop_off"],
+                                fg_color=T.ACCENT if on else T.FIELD, hover_color=T.ACCENT_HOVER if on else T.FIELD_HOVER)
+
+    def _loop_span(self):
+        """Where the next pass plays: from the start marker (or, after "Play the end", that preview's start) to the
+        end marker, as they are now."""
+        t0 = max(self.start, self.end - PREVIEW_SECONDS) if self._loop_end_preview else self.start
+        return t0, self.end
+
+    def _prepare_loop(self):
+        """Start loading the next pass while this one plays its last second, so the loop goes on without a pause."""
+        if self._next is not None or self.src is None:
+            return
+        t0, t1 = self._loop_span()
+        audio_path = self.audio.path if (self.audio and self.audio.done and self.audio.path) else None
+        self._next = M.Player(self.src, audio_path, t0, t1, self._preview_size(), self.volume.get() / 100)
+
+    def _drop_next(self):
+        if self._next is not None:
+            self._next.stop()
+            self._next = None
+
+    def _loop_again(self):
+        """Loop is on and playback reached its end: the next pass, ready if it was prepared for these markers."""
+        nxt, self._next = self._next, None
+        t0, t1 = self._loop_span()
+        if nxt is None or abs(nxt.t0 - t0) > 0.0005 or abs(nxt.t1 - t1) > 0.0005 or nxt.error:
+            if nxt is not None:
+                nxt.stop()
+            self.play(t0, t1, end_preview=self._loop_end_preview)
+            return
+        self.player.stop()
+        self.player = nxt
+        self.playhead = t0
+        self._last_ui = 0.0
+        self._tick()
 
     def _play_when_ready(self, start):
         """Play now, or as soon as the video has loaded (no second click needed)."""
@@ -897,10 +953,11 @@ class CutDialog(ctk.CTkToplevel):
     def _set_play_button(self, playing):
         self.play_btn.configure(text="Pause" if playing else "Play", image=self._icons["pause" if playing else "play"])
 
-    def play(self, t0, t1):
+    def play(self, t0, t1, end_preview=False):
         if self.src is None:
             return
         self.stop()
+        self._loop_end_preview = end_preview
         if t0 >= self.dur - 0.25:  # at the very end (often past the last picture): from the start marker
             t0 = self.start
         # the local copy once it's loaded (instant seeking), streamed sound until then
@@ -930,10 +987,16 @@ class CutDialog(ctk.CTkToplevel):
             self._follow(self.playhead)
             self.timeline.move_playhead()
             self.update_time()
+        if self.loop and self._next is None and not p.error and p.t1 - self.playhead < 1.0 \
+                and self.end - self.start >= 0.1 and p.t1 >= self.end - 0.0005:
+            self._prepare_loop()
         if p.finished():
             lost = p.error
             if not lost and p.t1 - self.playhead < 0.3:  # played to its end: stand on it, not a frame or two short
                 self.playhead = p.t1
+            if not lost and self.loop and self.end - self.start >= 0.1:
+                self._loop_again()
+                return
             self.stop()
             if lost:
                 self._flash(f"{lost}. Press Play to try again.", T.WARN)
@@ -943,6 +1006,7 @@ class CutDialog(ctk.CTkToplevel):
 
     def stop(self):
         self._cancel_pending_play()
+        self._drop_next()
         if self.player is not None:
             self.player.stop()
             self.player = None
@@ -967,6 +1031,8 @@ class CutDialog(ctk.CTkToplevel):
             self.step(unit if k == "Right" else -unit)
         elif k == "space":
             self.toggle_play()
+        elif k in ("l", "L"):
+            self.toggle_loop()
         elif k in ("i", "I", "bracketleft"):
             self.set_handle_at_playhead("start")
         elif k in ("o", "O", "bracketright"):

@@ -138,6 +138,7 @@ class App:
         self.dark = tk.BooleanVar(value=s.get("dark", True))
         self.log_open = tk.BooleanVar(value=s.get("log_open", True))
         self.preview_volume = float(s.get("preview_volume", 80))
+        self.preview_loop = bool(s.get("preview_loop", False))
         ctk.set_appearance_mode("dark" if self.dark.get() else "light")
         # CustomTkinter hides and shows the whole window to recolour its title bar: it flickers. apply_theme does it.
         root._deactivate_windows_window_header_manipulation = True
@@ -1342,6 +1343,7 @@ class App:
             "log_open": self.log_open.get(),
             "log_height": getattr(self, "log_height", 118),
             "preview_volume": getattr(self, "preview_volume", 80),
+            "preview_loop": getattr(self, "preview_loop", False),
         })
 
     def _confirm_close(self):
