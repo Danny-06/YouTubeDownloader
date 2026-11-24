@@ -4,10 +4,11 @@ The one-file exe unpacks Python, Tk, ffmpeg, the HTTPS certificates and the rest
 Temp cleaners (Storage Sense, cleanup tools) can empty that folder while the app is open; only files in use
 survive, and the app then fails in odd ways (no web requests, no ffmpeg). Every file is still inside the exe, so
 check() rewrites the missing ones from it. ensure() is called before yt-dlp and ffmpeg are used, and a background
-thread checks every 15 s; downloads check as they go.
+thread checks every 15 s; downloads check as they go. At start, folders left by copies closed by force are deleted.
 """
 
 import os
+import shutil
 import struct
 import sys
 import threading
@@ -107,12 +108,46 @@ def ensure():
     check()
 
 
+def remove_leftovers():
+    """Delete unpack folders that an earlier copy left behind (closed by force or crashed: its own clean-up never
+    ran). Only in the app's own runtime folder, and only folders no running copy uses: Windows refuses to rename
+    a folder whose files are open, so a folder that can be renamed is unused."""
+    if not active():
+        return 0
+    here = os.path.normcase(os.path.abspath(sys._MEIPASS))
+    parent = os.path.dirname(here)
+    if os.path.basename(parent).lower() != "runtime":  # unpacked somewhere shared (Temp): leave others alone
+        return 0
+    removed = 0
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return 0
+    for name in names:
+        path = os.path.join(parent, name)
+        if not name.startswith("_MEI") or os.path.normcase(os.path.abspath(path)) == here or not os.path.isdir(path):
+            continue
+        if not name.endswith(".old"):
+            try:
+                os.rename(path, path + ".old")  # fails while another copy runs from it
+            except OSError:
+                continue
+            path += ".old"
+        shutil.rmtree(path, ignore_errors=True)
+        removed += not os.path.exists(path)
+    return removed
+
+
 def start(every=15):
-    """Check now and then every `every` seconds in the background."""
+    """Check now and then every `every` seconds in the background (after clearing leftover folders)."""
     if not active():
         return
 
     def loop():
+        try:
+            remove_leftovers()
+        except Exception:
+            pass
         while True:
             try:
                 check()
