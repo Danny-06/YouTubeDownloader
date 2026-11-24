@@ -900,7 +900,7 @@ class CutDialog(ctk.CTkToplevel):
         if self.src is None:
             return
         self.stop()
-        if t0 >= self.dur - 0.05:
+        if t0 >= self.dur - 0.25:  # at the very end (often past the last picture): from the start marker
             t0 = self.start
         # the local copy once it's loaded (instant seeking), streamed sound until then
         audio_path = self.audio.path if (self.audio and self.audio.done and self.audio.path) else None

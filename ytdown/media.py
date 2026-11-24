@@ -914,11 +914,12 @@ class Player:
             proc.kill()
         return proc
 
-    def _pieces(self, path, args, block, unit, seconds, **kw):
+    def _pieces(self, path, args, block, unit, seconds, until=None, **kw):
         """Decoded data from t0 on in blocks of up to `block` bytes (always whole `unit`s), reopening the stream
-        when it ends too early. seconds(bytes so far) says how far that is. Returns False when it was lost."""
+        when it ends too early. seconds(bytes so far) says how far that is; until: where this stream ends, when
+        that's before src.duration. Returns False when it was lost."""
         total = fails = 0
-        end = min(self.t1, self.src.duration) - 1.5  # the reported length is rounded: it may really end earlier
+        end = min(self.t1, self.src.duration, until or self.src.duration) - 1.5  # (lengths are rounded: may end earlier)
         while self.alive:
             t = self.t0 + seconds(total)
             pre, url = _stream(path, self.src.headers, self.src)
@@ -940,8 +941,8 @@ class Player:
                 proc.stdout.close()
                 if proc in self._procs:
                     self._procs.remove(proc)
-            if self.t0 + seconds(total) >= end and total:
-                return True
+            if self.t0 + seconds(total) >= end:  # (even with nothing at all: from just before the end there may be
+                return True                         # no picture left, as it often ends a little before the sound)
             fails = 0 if got else fails + 1
             if fails >= self.RETRIES or not path.startswith("http"):
                 return False
@@ -968,7 +969,8 @@ class Player:
         size = w * h * 3
         args = ["-an", "-vf", f"fps={self.FPS},scale={w}:{h}:force_original_aspect_ratio=decrease,"
                               f"pad={w}:{h}:-1:-1:color=black", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]
-        pieces = self._pieces(self.src.video, args, size, size, lambda n: n / size / self.FPS, bufsize=size * 2)
+        pieces = self._pieces(self.src.video, args, size, size, lambda n: n / size / self.FPS, self.src.video_end,
+                              bufsize=size * 2)
         i = 0
         complete = False
         try:
