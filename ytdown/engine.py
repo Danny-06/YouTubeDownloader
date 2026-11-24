@@ -19,6 +19,8 @@ from yt_dlp.postprocessor.common import PostProcessor
 from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
 from yt_dlp.utils import DownloadCancelled
 
+from . import selfrepair
+
 # ---- choices shown in the UI -------------------------------------------------
 MODES = ("Video + audio", "Video only", "Audio only")
 VIDEO_FORMATS = ("MP4 · H.264", "MP4 · Best", "MKV · Best", "WebM · VP9/AV1")
@@ -61,8 +63,11 @@ def resource_path(name):
 
 def find_ffmpeg():
     """Bundled ffmpeg in the exe, else imageio-ffmpeg's, else None (yt-dlp then tries PATH)."""
+    selfrepair.ensure()  # (every use of yt-dlp and ffmpeg comes through here)
     if is_frozen():
         path = resource_path("ffmpeg.exe")
+        if not os.path.isfile(path):
+            selfrepair.check()  # deleted since the last check
         if os.path.isfile(path):
             return path
     try:
@@ -894,10 +899,10 @@ def download(url, s, outdir, filename, key, progress_hook=None, pp_hook=None, cu
 
 def _run_download(raw, s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled):
     opts = build_options(s, tmp, "media", cut)
-    if progress_hook:
-        opts["progress_hooks"] = [progress_hook]
-    if pp_hook:
-        opts["postprocessor_hooks"] = [pp_hook]
+    # app files deleted mid-download (temp cleaners) are put back before ffmpeg merges or converts
+    repair = lambda d: selfrepair.check() if d.get("status") in ("finished", "started") else selfrepair.ensure()  # noqa: E731
+    opts["progress_hooks"] = [repair] + ([progress_hook] if progress_hook else [])
+    opts["postprocessor_hooks"] = [repair] + ([pp_hook] if pp_hook else [])
     with yt_dlp.YoutubeDL(opts) as ydl:
         if s.thumb and holds_thumb(s):
             thumb = prepare_thumb(s.thumb, tmp)

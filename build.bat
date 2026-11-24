@@ -15,8 +15,11 @@ rem the exe must contain every module yt-dlp uses, but not yt-dlp itself
 .venv\Scripts\python.exe make_ytdlp_deps.py || goto :fail
 for /f "delims=" %%F in ('.venv\Scripts\python.exe -c "import imageio_ffmpeg;print(imageio_ffmpeg.get_ffmpeg_exe())"') do copy /y "%%F" build\ffmpeg.exe >nul || goto :fail
 
+rem unpacked into %LOCALAPPDATA%\YouTubeDownloader\runtime, not %TEMP%: temp cleaners (Storage Sense, cleanup
+rem tools) empty %TEMP% while the app runs, which takes ffmpeg and the HTTPS certificates away from it
 .venv\Scripts\pyinstaller.exe --noconfirm --clean --onefile --windowed ^
     --name YouTubeDownloader ^
+    --runtime-tmpdir "%%LOCALAPPDATA%%\YouTubeDownloader\runtime" ^
     --add-binary "build\ffmpeg.exe;." ^
     --icon icon.ico ^
     --add-data "icon.ico;." ^

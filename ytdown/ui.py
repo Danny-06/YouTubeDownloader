@@ -17,6 +17,7 @@ import yt_dlp
 
 from . import engine as E
 from . import names as N
+from . import selfrepair
 from . import ytdlp_loader
 from . import theme as T
 from .playlist import PlaylistDialog
@@ -169,6 +170,9 @@ class App:
         self.log("info", "Ready", f"Saving to {self.short_outdir()}")
         if private:
             self.log("info", "Private window", "its videos and settings are not kept after it's closed")
+        selfrepair.on_restore = lambda n: self.call_soon(
+            self.log, "warn", "App files were deleted while it was open",
+            f"put back {n} file{'s' if n != 1 else ''} from the exe")
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.bind("<Control-Return>", lambda e: (self.download_all(), "break")[1])
         root.bind("<Control-d>", lambda e: (self.toggle_dark(), "break")[1])

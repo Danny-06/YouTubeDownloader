@@ -1,0 +1,122 @@
+"""Put back files the exe unpacked at start if something deletes them while the app runs.
+
+The one-file exe unpacks Python, Tk, ffmpeg, the HTTPS certificates and the rest into a folder and runs from there.
+Temp cleaners (Storage Sense, cleanup tools) can empty that folder while the app is open; only files in use
+survive, and the app then fails in odd ways (no web requests, no ffmpeg). Every file is still inside the exe, so
+check() rewrites the missing ones from it. ensure() is called before yt-dlp and ffmpeg are used, and a background
+thread checks every 15 s; downloads check as they go.
+"""
+
+import os
+import struct
+import sys
+import threading
+import time
+import zlib
+
+_COOKIE_MAGIC = b"MEI\014\013\012\013\016"
+_COOKIE_FORMAT = "!8sIIII64s"  # magic, archive length, TOC offset, TOC length, python version, python dll name
+_ENTRY_FORMAT = "!IIIIBc"  # entry length, data offset, data length, unpacked length, compressed, type
+_UNPACKED_TYPES = {"b", "x", "Z"}  # binaries and data files: what the bootloader writes to the folder
+
+_lock = threading.Lock()
+_entries = None  # [(name, offset in the exe, stored length, compressed)] or [] when unavailable
+_last = 0.0
+on_restore = None  # called with the number of files put back (from any thread)
+
+
+def active():
+    return bool(getattr(sys, "frozen", False) and getattr(sys, "_MEIPASS", None))
+
+
+def _read_entries(exe):
+    with open(exe, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        tail = min(size, 64 * 1024)
+        f.seek(size - tail)
+        buf = f.read(tail)
+        at = buf.rfind(_COOKIE_MAGIC)
+        if at < 0:
+            return []
+        length = struct.calcsize(_COOKIE_FORMAT)
+        _magic, archive_length, toc_offset, toc_length, _pyver, _pylib = struct.unpack(
+            _COOKIE_FORMAT, buf[at:at + length])
+        start = size - tail + at + length - archive_length
+        f.seek(start + toc_offset)
+        toc = f.read(toc_length)
+    entries, pos, head = [], 0, struct.calcsize(_ENTRY_FORMAT)
+    while pos + head <= len(toc):
+        entry_length, offset, stored, _unpacked, compressed, kind = struct.unpack(_ENTRY_FORMAT, toc[pos:pos + head])
+        name = toc[pos + head:pos + entry_length].rstrip(b"\0").decode("utf-8")
+        pos += entry_length
+        if kind.decode("ascii") in _UNPACKED_TYPES:
+            entries.append((name, start + offset, stored, compressed))
+    return entries
+
+
+def check():
+    """Rewrite every unpacked file that's missing. Returns how many were put back."""
+    global _entries
+    if not active():
+        return 0
+    with _lock:
+        if _entries is None:
+            try:
+                _entries = _read_entries(sys.executable)
+            except (OSError, struct.error, UnicodeDecodeError):
+                _entries = []
+        base = sys._MEIPASS
+        missing = [e for e in _entries if not os.path.exists(os.path.join(base, e[0]))]
+        if not missing:
+            return 0
+        restored = 0
+        try:
+            with open(sys.executable, "rb") as exe:
+                for name, offset, stored, compressed in missing:
+                    path = os.path.join(base, name)
+                    try:
+                        exe.seek(offset)
+                        data = exe.read(stored)
+                        if compressed:
+                            data = zlib.decompress(data)
+                        os.makedirs(os.path.dirname(path), exist_ok=True)
+                        tmp = f"{path}.{os.getpid()}.tmp"
+                        with open(tmp, "wb") as out:
+                            out.write(data)
+                        os.replace(tmp, path)
+                        restored += 1
+                    except (OSError, zlib.error):
+                        pass
+        except OSError:
+            return 0
+    if restored and on_restore:
+        try:
+            on_restore(restored)
+        except Exception:
+            pass
+    return restored
+
+
+def ensure():
+    """check(), at most every few seconds: cheap enough to call before each use of yt-dlp or ffmpeg."""
+    global _last
+    if not active() or time.monotonic() - _last < 2:
+        return
+    _last = time.monotonic()
+    check()
+
+
+def start(every=15):
+    """Check now and then every `every` seconds in the background."""
+    if not active():
+        return
+
+    def loop():
+        while True:
+            try:
+                check()
+            except Exception:
+                pass
+            time.sleep(every)
+    threading.Thread(target=loop, daemon=True, name="self-repair").start()

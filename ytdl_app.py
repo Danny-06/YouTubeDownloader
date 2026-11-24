@@ -14,6 +14,11 @@ if sys.stdout is None:
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
+# Something may delete the files the exe unpacked while it runs: put them back (see ytdown/selfrepair.py).
+from ytdown import selfrepair  # noqa: E402
+
+selfrepair.start()
+
 # yt-dlp is a separate file next to the exe (replaceable/updatable); put it on the path before anything
 # imports it. From source without that file, the yt-dlp installed in the venv is used.
 from ytdown import ytdlp_loader  # noqa: E402
