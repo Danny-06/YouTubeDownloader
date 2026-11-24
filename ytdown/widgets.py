@@ -123,6 +123,9 @@ def prepare_dialog(win, parent, title):
     win.title(title)
     win.transient(parent)
     dark_titlebar(win)
+    # Tk can give the window a new frame when it comes back (e.g. after the main window was minimized and
+    # restored), and a new frame starts light: theme it again whenever it is shown
+    win.bind("<Map>", lambda e: win.after_idle(lambda: dark_titlebar(win)) if e.widget is win else None, add="+")
 
 
 def show_dialog(win):
