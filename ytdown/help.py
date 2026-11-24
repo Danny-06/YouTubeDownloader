@@ -39,8 +39,9 @@ GUIDE = [
     ]),
     ("Cutting the start and end", [
         "Press ✂ Cut on a card. Drag the two handles on the timeline, or type exact times (1:02:15.250).",
-        "Play shows the video with sound; Play the start plays from the cut's start to its end; Play the end "
-        "plays the last few seconds before its end.",
+        "Play shows the video with sound from the playhead and stops at the end marker (from the marker on, it "
+        "plays past it); Play the start plays from the cut's start to its end; Play the end plays the last few "
+        "seconds before its end.",
         "Zoom with the mouse wheel (down to single frames), Shift+wheel scrolls, Shift+drag moves a handle "
         "finely. Trim silence finds where the sound begins and ends.",
         "Exact starts on the exact frame but re-encodes the video (slow for long videos). Fast doesn't "

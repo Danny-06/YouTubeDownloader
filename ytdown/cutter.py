@@ -857,7 +857,12 @@ class CutDialog(ctk.CTkToplevel):
         if self.player is not None or self._pending_play is not None:
             self.stop()
         else:
-            self._play_when_ready(lambda: self.play(self.playhead, None))
+            self._play_when_ready(self._play_from_playhead)
+
+    def _play_from_playhead(self):
+        """Up to the end marker; from the marker on (to hear past it), up to the end of the video."""
+        before_end = self.playhead < self.end - 0.5 / self.fps() and self.end < self.dur - 0.0005
+        self.play(self.playhead, self.end if before_end else None)
 
     def preview_start(self):
         self._play_when_ready(lambda: self.play(self.start, self.end))
