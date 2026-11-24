@@ -860,8 +860,9 @@ class CutDialog(ctk.CTkToplevel):
             self._play_when_ready(self._play_from_playhead)
 
     def _play_from_playhead(self):
-        """Up to the end marker; from the marker on (to hear past it), up to the end of the video."""
-        before_end = self.playhead < self.end - 0.5 / self.fps() and self.end < self.dur - 0.0005
+        """Up to the end marker; from the marker on (to hear past it), up to the end of the video. A few frames
+        before the marker counts as on it: there'd be nothing to hear."""
+        before_end = self.playhead < self.end - 0.25 and self.end < self.dur - 0.0005
         self.play(self.playhead, self.end if before_end else None)
 
     def preview_start(self):
@@ -931,6 +932,8 @@ class CutDialog(ctk.CTkToplevel):
             self.update_time()
         if p.finished():
             lost = p.error
+            if not lost and p.t1 - self.playhead < 0.3:  # played to its end: stand on it, not a frame or two short
+                self.playhead = p.t1
             self.stop()
             if lost:
                 self._flash(f"{lost}. Press Play to try again.", T.WARN)
