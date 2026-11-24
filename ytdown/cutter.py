@@ -294,6 +294,9 @@ class CutDialog(ctk.CTkToplevel):
         super().__init__(app.root, fg_color=T.BG)
         prepare_dialog(self, app.root, "Cut video")
         self.app, self.item, self.on_done = app, item, on_done
+        # sound outputs opened now and kept playing silence, so Play doesn't start on a fresh stream (sound
+        # effects like Nahimic sound wrong for a second on one); two: the loop's next pass loads beside this one
+        self.outputs = M.SoundOutputs(2)
         self.minsize(1020, 700)
         center_on(self, app.root, 1100, 820)
         info = item.info
@@ -448,6 +451,8 @@ class CutDialog(ctk.CTkToplevel):
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.bind("<Escape>", lambda e: self.close())
         self.bind("<KeyPress>", self._key)
+        for ev in ("<Motion>", "<KeyPress>", "<ButtonPress>", "<MouseWheel>"):
+            self.bind(ev, lambda e: self.outputs.wake(), add="+")
         self._show_message("Loading video…")
         show_dialog(self)
         self.after(50, lambda: self._load(source))
@@ -903,7 +908,8 @@ class CutDialog(ctk.CTkToplevel):
             return
         t0, t1 = self._loop_span()
         audio_path = self.audio.path if (self.audio and self.audio.done and self.audio.path) else None
-        self._next = M.Player(self.src, audio_path, t0, t1, self._preview_size(), self.volume.get() / 100)
+        self._next = M.Player(self.src, audio_path, t0, t1, self._preview_size(), self.volume.get() / 100,
+                              outputs=self.outputs)
 
     def _drop_next(self):
         if self._next is not None:
@@ -960,7 +966,8 @@ class CutDialog(ctk.CTkToplevel):
         # the local copy once it's loaded (instant seeking), streamed sound until then
         audio_path = self.audio.path if (self.audio and self.audio.done and self.audio.path) else None
         self.playhead = t0
-        self.player = M.Player(self.src, audio_path, t0, t1, self._preview_size(), self.volume.get() / 100)
+        self.player = M.Player(self.src, audio_path, t0, t1, self._preview_size(), self.volume.get() / 100,
+                               outputs=self.outputs)
         self._set_play_button(True)
         self._shown_buffering = None
         self._last_ui = 0.0
@@ -1068,6 +1075,7 @@ class CutDialog(ctk.CTkToplevel):
             return
         self._closing = True
         self.stop()
+        self.outputs.close()
         for part in (self.frames, self.tiles, self.audio):
             if part is not None:
                 part.close()
