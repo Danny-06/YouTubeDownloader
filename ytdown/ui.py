@@ -31,6 +31,7 @@ MIN_SIZE = (980, 740)  # it opens at this size; the defaults panel needs it in a
 SETTINGS_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "YouTubeDownloader")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
 PAUSE = (5.0, 10.0)  # seconds between two downloads, what yt-dlp recommends for YouTube
+CANCELLED = "Cancelled. Retry continues where it stopped."
 DEFAULT_QUALITIES = ("Best", "2160p", "1440p", "1080p", "720p", "480p", "360p")
 
 
@@ -976,7 +977,12 @@ class App:
             self.log("warn", "Cancelling…")
 
     def _run_queue(self):
+        """Downloads one video after the other. Cutting, converting, tags and cover run on a second worker
+        (_process_work), so the next download starts while the last one is still being processed."""
         self.blocked_run = ""
+        to_process = queue.Queue()
+        processor = threading.Thread(target=self._process_work, args=(to_process,), daemon=True)
+        processor.start()
         first = True
         while not self.cancel_flag.is_set() and not self.blocked_run:
             if not first and not self._pause():
@@ -988,7 +994,11 @@ class App:
             if it is None:
                 break
             first = False
-            self._download_one(it)
+            job = self._download_one(it)
+            if job:
+                to_process.put(job)
+        to_process.put(None)
+        processor.join()
         with self.lock:
             for i in self.items:
                 if i.status == "queued":
@@ -1053,7 +1063,8 @@ class App:
             label = {"Merger": "Merging video and audio…", "ExtractAudio": "Converting audio…",
                      "VideoRemuxer": "Changing container…", "EmbedThumbnail": "Adding cover art…",
                      "Metadata": "Writing tags…", "SourceTags": "Writing tags…",
-                     "VideoThumb": "Adding thumbnail…", "Cut": "Cutting…"}.get(d.get("postprocessor"))
+                     "VideoThumb": "Adding thumbnail…", "Cut": "Cutting…",
+                     "ToVP9": "Converting to VP9…"}.get(d.get("postprocessor"))
             if label:
                 self.call_soon(self._processing, it, label)
 
@@ -1063,11 +1074,10 @@ class App:
                 info = E.fetch_video(it.info.url, self.cancel_flag.is_set)
                 s.quality = pick_quality(s.quality, info.heights)
                 self.call_soon(self._info_known, it, info)
-            path = E.download(it.info.url, s, outdir, name, it.uid, progress, postproc, cut=it.cut,
-                              cut_progress=lambda f: self.call_soon(self._cut_progress, it, f),
+            fetched = E.fetch(it.info.url, s, outdir, it.uid, progress, postproc, cut=it.cut,
                               cancelled=self.cancel_flag.is_set)
         except E.DownloadCancelled:
-            self.call_soon(self._finished, it, "cancelled", None, "Cancelled. Retry continues where it stopped.")
+            self.call_soon(self._finished, it, "cancelled", None, CANCELLED)
         except Exception as ex:
             block = E.block_reason(ex)
             if block:
@@ -1076,7 +1086,32 @@ class App:
             else:
                 self.call_soon(self._finished, it, "failed", None, E.clean_error(ex))
         else:
-            self.call_soon(self._finished, it, "done", path, time.time() - started)
+            self.call_soon(self._processing, it, "Waiting to process…", 0.0)
+            return it, fetched, name, postproc, started
+        return None
+
+    def _process_work(self, jobs):
+        """The second worker: finishes the downloaded videos one by one, in the order they were downloaded."""
+        while True:
+            job = jobs.get()
+            if job is None:
+                return
+            it, fetched, name, postproc, started = job
+            if self.cancel_flag.is_set():  # its download is kept: Retry only processes it
+                self.call_soon(self._finished, it, "cancelled", None, CANCELLED)
+                continue
+            self.call_soon(self._processing, it, "Processing…", 0.0)
+            try:
+                path = E.finish(fetched, name, postproc,
+                                cut_progress=lambda f, label="Cutting…": self.call_soon(self._cut_progress, it, f,
+                                                                                       label),
+                                cancelled=self.cancel_flag.is_set)
+            except E.DownloadCancelled:
+                self.call_soon(self._finished, it, "cancelled", None, CANCELLED)
+            except Exception as ex:
+                self.call_soon(self._finished, it, "failed", None, E.clean_error(ex))
+            else:
+                self.call_soon(self._finished, it, "done", path, time.time() - started)
 
     def _started(self, it, s):
         it.pill_text = None
@@ -1104,9 +1139,9 @@ class App:
         if it.card:
             it.card.update_progress()
 
-    def _cut_progress(self, it, frac):
+    def _cut_progress(self, it, frac, label="Cutting…"):
         if it.status == "processing":
-            it.frac, it.detail = frac, f"Cutting…  {frac * 100:.0f}%"
+            it.frac, it.detail = frac, f"{label}  {frac * 100:.0f}%"
             if it.card:
                 it.card.update_progress()
 
@@ -1152,8 +1187,8 @@ class App:
         else:
             self.log("info", f"Cut set: {ellipsize(it.title, 60)}", cut.describe())
 
-    def _processing(self, it, label):
-        self.update_item(it, "processing", 1.0, label)
+    def _processing(self, it, label, frac=1.0):
+        self.update_item(it, "processing", frac, label)
 
     def _finished(self, it, status, path, extra):
         if status == "done":

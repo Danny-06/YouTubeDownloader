@@ -480,65 +480,228 @@ class CutPP(PostProcessor):
     before the start when exact=False.
     """
 
-    def __init__(self, downloader, cut, audio_only, progress=None, cancelled=None):
+    def __init__(self, downloader, cut, audio_only, progress=None, cancelled=None, vp9=False):
         super().__init__(downloader)
         self.cut, self.audio_only, self.progress, self.cancelled = cut, audio_only, progress, cancelled
+        self.vp9 = vp9  # the file becomes WebM later (see ToVP9PP): re-encode the picture as VP9 already
 
     def run(self, info):
-        import subprocess
-
         src = info["filepath"]
         root, ext = os.path.splitext(src)
         dst = f"{root}.cut{ext}"
+        sound = f"{root}.cutsound.mka"
         c = self.cut
-        args = [find_ffmpeg() or "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-                "-progress", "pipe:1", "-ss", f"{c.start:.3f}", "-i", src, "-t", f"{c.length:.3f}",
-                "-map_chapters", "-1"]
-        if self.audio_only:
-            args += ["-map", "0:a:0", "-c", "copy"]
-        elif not c.exact:
-            args += ["-map", "0:v:0?", "-map", "0:a?", "-c", "copy", "-avoid_negative_ts", "make_zero"]
-        else:
-            args += ["-map", "0:v:0?", "-map", "0:a?", "-c:a", "copy"]
-            if ext.lower() == ".webm":
-                args += ["-c:v", "libvpx-vp9", "-crf", "31", "-b:v", "0", "-deadline", "realtime",
-                         "-cpu-used", "8", "-row-mt", "1"]
-            else:
-                args += ["-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p"]
-            if ext.lower() in (".mp4", ".m4a", ".mov"):
-                args += ["-movflags", "+faststart"]
-        args.append(dst)
-        flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
-        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags,
-                                text=True, encoding="utf-8", errors="replace")
+        cut_at = ["-ss", f"{c.start:.3f}", "-t", f"{c.length:.3f}"]
         try:
-            for line in proc.stdout:
-                if self.cancelled and self.cancelled():
-                    proc.kill()
-                    raise DownloadCancelled("Cancelled")
-                if line.startswith("out_time_us=") and self.progress and c.length:
-                    try:
-                        self.progress(min(1.0, int(line.split("=", 1)[1]) / 1e6 / c.length))
-                    except ValueError:
-                        pass
-            err = proc.stderr.read()
-            proc.wait()
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-        if proc.returncode != 0 or not os.path.isfile(dst):
+            if self.audio_only:
+                # -ss after -i: read from the start and drop what is before the cut. Seeking first lands on a
+                # cluster boundary in WebM/Opus (up to a second early), and copying would keep that part.
+                run_ffmpeg(["-i", src, *cut_at, "-map_chapters", "-1", "-map", "0:a:0", "-c", "copy", dst],
+                           c.length, self.progress, self.cancelled)
+            elif not c.exact:
+                run_ffmpeg(["-ss", f"{c.start:.3f}", "-i", src, "-t", f"{c.length:.3f}", "-map_chapters", "-1",
+                            "-map", "0:v:0?", "-map", "0:a?", "-c", "copy", "-avoid_negative_ts", "make_zero", dst],
+                           c.length, self.progress, self.cancelled)
+            else:
+                # Exact: the picture is re-encoded from the cut's frame (seeking first is fast, and decoding makes
+                # it exact). The sound is copied, and copying after a seek starts at the keyframe / cluster before
+                # the cut, up to a few seconds early; so the sound is cut on its own first, reading from the start
+                # (sound only: quick), and both are put together starting at 0.
+                has_sound = stream_codecs(src)[1] is not None
+                if has_sound:
+                    run_ffmpeg(["-i", src, *cut_at, "-map", "0:a:0", "-vn", "-c", "copy", sound], None, None,
+                               self.cancelled)
+                args = ["-ss", f"{c.start:.3f}", "-i", src]
+                if has_sound:
+                    args += ["-i", sound]
+                args += ["-t", f"{c.length:.3f}", "-map_chapters", "-1", "-map_metadata", "0", "-map", "0:v:0"]
+                if has_sound:
+                    args += ["-map", "1:a:0", "-c:a", "copy"]
+                if ext.lower() == ".webm" or self.vp9:
+                    args += ["-c:v", "libvpx-vp9", "-crf", "31", "-b:v", "0", "-deadline", "realtime",
+                             "-cpu-used", "8", "-row-mt", "1"]
+                else:
+                    args += ["-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p"]
+                if ext.lower() in (".mp4", ".m4a", ".mov"):
+                    args += ["-movflags", "+faststart"]
+                run_ffmpeg(args + [dst], c.length, self.progress, self.cancelled)
+                trim_sound_before_picture(dst)  # (a safety net: nothing to do when the above worked)
+        except DownloadCancelled:
+            raise
+        except Exception as ex:
             try:
                 os.remove(dst)
             except OSError:
                 pass
-            raise RuntimeError("Cutting failed: " + (err.strip().splitlines() or ["ffmpeg error"])[-1])
+            raise RuntimeError(f"Cutting failed: {ex}")
+        finally:
+            try:
+                os.remove(sound)
+            except OSError:
+                pass
+        if not os.path.isfile(dst):
+            raise RuntimeError("Cutting failed: no file was made")
         os.replace(dst, src)
         info["duration"] = c.length
         info.pop("chapters", None)
         return [], info
 
 
-def build_options(s, outdir, filename, cut=None):
+VP9_CODECS = ("vp9", "vp09", "av01")
+
+
+def needs_vp9_conversion(raw, s):
+    """WebM wanted, but YouTube has the asked-for quality only in H.264 (WebM holds VP9/AV1 only): True when some
+    other codec goes higher than the best VP9/AV1 within the quality limit. Then the H.264 one is downloaded and
+    its picture converted to VP9 (ToVP9PP) instead of settling for a lower VP9 quality."""
+    if s.mode == "Audio only" or final_ext(s) != "webm":
+        return False
+    cap = 10 ** 6 if s.quality == "Best" else int(s.quality.rstrip("p"))
+    best_vp9 = best_any = 0
+    for f in (raw or {}).get("formats") or []:
+        vcodec, h = f.get("vcodec") or "none", f.get("height") or 0
+        if vcodec == "none" or not h or h > cap:
+            continue
+        best_any = max(best_any, h)
+        if vcodec.startswith(VP9_CODECS):
+            best_vp9 = max(best_vp9, h)
+    return best_any > best_vp9
+
+
+def run_ffmpeg(args, length=None, progress=None, cancelled=None):
+    """Run ffmpeg (args without the program), reporting 0..1 through progress (needs length in seconds).
+    Raises RuntimeError with ffmpeg's last message when it fails."""
+    import subprocess
+
+    args = [find_ffmpeg() or "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-progress", "pipe:1",
+            *args]
+    flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags, text=True,
+                            encoding="utf-8", errors="replace")
+    try:
+        for line in proc.stdout:
+            if cancelled and cancelled():
+                proc.kill()
+                raise DownloadCancelled("Cancelled")
+            if line.startswith("out_time_us=") and progress and length:
+                try:
+                    progress(min(1.0, int(line.split("=", 1)[1]) / 1e6 / length))
+                except ValueError:
+                    pass
+        err = proc.stderr.read()
+        proc.wait()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    if proc.returncode != 0:
+        raise RuntimeError((err.strip().splitlines() or ["ffmpeg error"])[-1])
+
+
+def stream_codecs(path):
+    """(video codec, audio codec) names as ffmpeg reports them, None for a missing stream."""
+    import subprocess
+
+    flags = 0x08000000 if sys.platform == "win32" else 0
+    err = subprocess.run([find_ffmpeg() or "ffmpeg", "-hide_banner", "-nostdin", "-i", path], capture_output=True,
+                         text=True, encoding="utf-8", errors="replace", creationflags=flags).stderr
+    v = a = None
+    for line in err.splitlines():
+        if not line.lstrip().startswith("Stream #") or "attached pic" in line:
+            continue
+        m = re.search(r": (Video|Audio): (\w+)", line)
+        if m and m[1] == "Video" and v is None:
+            v = m[2]
+        elif m and m[1] == "Audio" and a is None:
+            a = m[2]
+    return v, a
+
+
+class ToVP9PP(PostProcessor):
+    """WebM from an H.264 download (see needs_vp9_conversion): the picture converted to VP9 (or only moved over when
+    the cut already made it VP9), Opus sound copied (converted when it is something else)."""
+
+    def __init__(self, downloader, progress=None, cancelled=None):
+        super().__init__(downloader)
+        self.progress, self.cancelled = progress, cancelled
+
+    def run(self, info):
+        src = info["filepath"]
+        root, ext = os.path.splitext(src)
+        dst = f"{root}.vp9.webm" if ext.lower() == ".webm" else f"{root}.webm"
+        v, a = stream_codecs(src)
+        args = ["-i", src, "-map", "0:v:0?", "-map", "0:a:0?", "-map_metadata", "0", "-map_chapters", "-1"]
+        if v and v.lower() in ("vp9", "av1"):
+            args += ["-c:v", "copy"]
+        else:
+            args += ["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-deadline", "good", "-cpu-used", "4",
+                     "-row-mt", "1", "-tile-columns", "2", "-pix_fmt", "yuv420p"]
+        args += ["-c:a", "copy"] if (a or "").lower() in ("opus", "vorbis") else ["-c:a", "libopus", "-b:a", "160k"]
+        report = (lambda f: self.progress(f, "Converting to VP9…")) if self.progress else None
+        try:
+            run_ffmpeg(args + [dst], info.get("duration"), report, self.cancelled)
+        except DownloadCancelled:
+            raise
+        except Exception as ex:
+            try:
+                os.remove(dst)
+            except OSError:
+                pass
+            raise RuntimeError(f"Converting to VP9 failed: {ex}")
+        os.remove(src)
+        if dst.endswith(".vp9.webm"):
+            os.replace(dst, src)
+            dst = src
+        info["filepath"], info["ext"] = dst, "webm"
+        return [], info
+
+
+def stream_starts(path):
+    """(first picture time, first sound time) of a media file, None for a stream it doesn't have."""
+    import subprocess
+
+    flags = 0x08000000 if sys.platform == "win32" else 0
+    err = subprocess.run([find_ffmpeg() or "ffmpeg", "-hide_banner", "-nostdin", "-i", path], capture_output=True,
+                         text=True, encoding="utf-8", errors="replace", creationflags=flags).stderr
+    m = re.search(r"Duration: [^,]+, start: (-?[\d.]+)", err)
+    base = float(m[1]) if m else 0.0
+    starts = {}
+    for line in err.splitlines():
+        if not line.lstrip().startswith("Stream #"):  # (metadata can say "Video: https://...")
+            continue
+        kind = "v" if ": Video:" in line else "a" if ": Audio:" in line else None
+        if kind and kind not in starts and "attached pic" not in line:
+            s = re.search(r"start (-?[\d.]+)", line)
+            starts[kind] = float(s[1]) if s else base
+    return starts.get("v"), starts.get("a")
+
+
+def trim_sound_before_picture(path):
+    """An exact cut re-encodes the picture from the cut's start, but the sound is copied, and copying starts
+    from where ffmpeg's seek landed (the keyframe before the cut, up to a few seconds early), so the file plays
+    sound from before the cut over its first picture. Drop the sound before the first picture (copied, so
+    nothing is re-encoded; sound packets are ~20 ms). Returns True when something was trimmed."""
+    import subprocess
+
+    v, a = stream_starts(path)
+    if v is None or a is None or a >= v - 0.03:
+        return False
+    root, ext = os.path.splitext(path)
+    tmp = f"{root}.trim{ext}"
+    flags = 0x08000000 if sys.platform == "win32" else 0
+    res = subprocess.run([find_ffmpeg() or "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+                          "-i", path, "-ss", f"{v:.3f}", "-map", "0", "-c", "copy", "-map_metadata", "0", tmp],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=flags)
+    if res.returncode != 0 or not os.path.isfile(tmp):
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise RuntimeError("Cutting failed: " + (res.stderr.strip().splitlines() or ["ffmpeg error"])[-1])
+    os.replace(tmp, path)
+    return True
+
+
+def build_options(s, outdir, filename, cut=None, vp9_conversion=False):
     opts = base_options()
     opts.update({
         "outtmpl": os.path.join(outdir, filename + ".%(ext)s"),
@@ -557,6 +720,10 @@ def build_options(s, outdir, filename, cut=None):
         if s.audio_format not in LOSSLESS:
             pp["preferredquality"] = "0" if s.audio_quality == "Best" else s.audio_quality.split()[0]
         opts["postprocessors"].append(pp)
+        if codec == "flac":
+            # 16-bit like the WAV: YouTube's sound is lossy, so 24 bits only make the file bigger (it was larger
+            # than the WAV)
+            opts["postprocessor_args"] = {"extractaudio": ["-sample_fmt", "s16"]}
         if codec == "m4a":
             opts["format_sort"] = ["aext:m4a"]
         elif codec == "opus":
@@ -582,7 +749,7 @@ def build_options(s, outdir, filename, cut=None):
         sort = [res]
     opts["format_sort"] = sort
 
-    vfilter = "[vcodec~='^(vp0?9|av01)']" if container == "webm" else ""
+    vfilter = "[vcodec~='^(vp0?9|av01)']" if container == "webm" and not vp9_conversion else ""
     afilter = "[acodec~='^(opus|vorbis)']" if container == "webm" else ""
     if s.mode == "Video + audio":
         opts["format"] = "/".join([
@@ -592,10 +759,11 @@ def build_options(s, outdir, filename, cut=None):
             f"b{h}",
             "bv*+ba/b",
         ])
-        opts["merge_output_format"] = container
+        opts["merge_output_format"] = "mkv" if vp9_conversion else container  # (WebM can't hold H.264)
     else:  # video only: a video-only stream, so the file has no audio track
         opts["format"] = f"bv{h}{vfilter}/bv{h}/bv"
-        opts["postprocessors"].append({"key": "FFmpegVideoRemuxer", "preferedformat": container})
+        opts["postprocessors"].append({"key": "FFmpegVideoRemuxer",
+                                       "preferedformat": "mkv" if vp9_conversion else container})
     if s.tags:
         opts["postprocessors"].append({"key": "FFmpegMetadata", "add_metadata": True, "add_chapters": False,
                                        "add_infojson": False})
@@ -858,12 +1026,27 @@ def remove_work_dir(outdir, key):
     shutil.rmtree(os.path.join(outdir, f".ytdl-{key}"), ignore_errors=True)
 
 
-def download(url, s, outdir, filename, key, progress_hook=None, pp_hook=None, cut=None, cut_progress=None,
-             cancelled=None):
-    """Download one video and return the final path (outdir/filename.ext, numbered if taken).
+PROCESSING_MARK = ".processing"
 
-    `key` names the work folder; reuse it to resume a cancelled download. Raise DownloadCancelled
-    from a hook to stop.
+
+@dataclass
+class Fetched:
+    """A video downloaded (and merged) but not yet processed: what finish() needs."""
+    url: str
+    s: "Settings"
+    outdir: str
+    key: str
+    cut: "Cut | None"
+    convert: bool
+    info: dict
+
+
+def fetch(url, s, outdir, key, progress_hook=None, pp_hook=None, cut=None, cancelled=None):
+    """First half of a download: the streams, downloaded and merged into the work folder (outdir/.ytdl-key).
+    Cutting, converting, tags and cover come in finish(), which can run while the next video downloads.
+
+    `key` names the work folder; reuse it to resume a cancelled download (what's there already isn't downloaded
+    again). Raise DownloadCancelled from a hook to stop.
     """
     os.makedirs(outdir, exist_ok=True)
     with _reads_lock:
@@ -872,61 +1055,118 @@ def download(url, s, outdir, filename, key, progress_hook=None, pp_hook=None, cu
     if s.thumb and holds_thumb(s):
         check_image(s.thumb)  # rather now than after the download
     raw = read_raw(url, cancelled)  # before anything is created on disk
+    if os.path.exists(os.path.join(outdir, f".ytdl-{key}", PROCESSING_MARK)):
+        # finish() was stopped half-way: the file may be cut already, so start over rather than cut it again
+        remove_work_dir(outdir, key)
     tmp = work_dir(outdir, key)
-    args = (s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled)
+    convert = needs_vp9_conversion(raw, s)
+    args = (s, tmp, progress_hook, pp_hook, cut, None, cancelled, convert)
     try:
-        info = _run_download(raw, *args)
+        info = _download_streams(raw, *args)
     except DownloadCancelled:
         raise
     except Exception as ex:
         forget_read(url)  # a retry asks again
         if not old or block_reason(ex) or not re.search(r"HTTP Error 4\d\d", str(ex)):
             raise
-        info = _run_download(read_raw(url, cancelled), *args)  # its stream links were too old
-    ext = final_ext(s)
+        raw = read_raw(url, cancelled)  # its stream links were too old
+        info = _download_streams(raw, *args)
+    return Fetched(url, s, outdir, key, cut, convert, info)
+
+
+def finish(f, filename, pp_hook=None, cut_progress=None, cancelled=None):
+    """Second half: cut, convert, tags, cover; then the file goes to outdir/filename.ext (numbered if taken).
+    Returns its path."""
+    tmp = work_dir(f.outdir, f.key)
+    open(os.path.join(tmp, PROCESSING_MARK), "w").close()
+    info = _process(f, tmp, pp_hook, cut_progress, cancelled)
+    ext = final_ext(f.s)
     produced = os.path.join(tmp, f"media.{ext}")
     if not os.path.isfile(produced):
-        downloads = (info or {}).get("requested_downloads") or []
-        produced = downloads[0].get("filepath") if downloads else None
+        produced = (info or {}).get("filepath")
         if not produced or not os.path.isfile(produced):
             raise RuntimeError("Download finished but the output file is missing.")
         ext = os.path.splitext(produced)[1].lstrip(".")
-    target = os.path.join(outdir, f"{unique_base(outdir, filename, ext)}.{ext}")
+    target = os.path.join(f.outdir, f"{unique_base(f.outdir, filename, ext)}.{ext}")
     os.replace(produced, target)
-    remove_work_dir(outdir, key)
+    remove_work_dir(f.outdir, f.key)
     return target
 
 
-def _run_download(raw, s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled):
-    opts = build_options(s, tmp, "media", cut)
+def download(url, s, outdir, filename, key, progress_hook=None, pp_hook=None, cut=None, cut_progress=None,
+             cancelled=None):
+    """Download one video and return the final path (fetch, then finish)."""
+    f = fetch(url, s, outdir, key, progress_hook, pp_hook, cut, cancelled)
+    return finish(f, filename, pp_hook, cut_progress, cancelled)
+
+
+def _make_ydl(s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, convert):
+    """The YoutubeDL with every option and post-processing step of this download (both halves build the same)."""
+    opts = build_options(s, tmp, "media", cut, convert)
     # app files deleted mid-download (temp cleaners) are put back before ffmpeg merges or converts
     repair = lambda d: selfrepair.check() if d.get("status") in ("finished", "started") else selfrepair.ensure()  # noqa: E731
     opts["progress_hooks"] = [repair] + ([progress_hook] if progress_hook else [])
     opts["postprocessor_hooks"] = [repair] + ([pp_hook] if pp_hook else [])
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        if s.thumb and holds_thumb(s):
-            thumb = prepare_thumb(s.thumb, tmp)
-            if s.mode == "Audio only":
-                ydl.add_post_processor(CustomThumbPP(ydl, thumb), when="before_dl")
-            else:
-                ydl.add_post_processor(VideoThumbPP(ydl, thumb))
-        elif opts.get("writethumbnail"):
-            ydl.add_post_processor(CoverArtPP(ydl, s.cover), when="before_dl")
-        if cut is not None:
-            # must run before audio extraction / remuxing, so it goes first in the post_process list
-            ydl._pps["post_process"].insert(0, CutPP(ydl, cut, s.mode == "Audio only", cut_progress, cancelled))
+    ydl = yt_dlp.YoutubeDL(opts)
+    if s.thumb and holds_thumb(s):
+        thumb = prepare_thumb(s.thumb, tmp)
+        if s.mode == "Audio only":
+            ydl.add_post_processor(CustomThumbPP(ydl, thumb), when="before_dl")
+        else:
+            ydl.add_post_processor(VideoThumbPP(ydl, thumb))
+    elif opts.get("writethumbnail"):
+        ydl.add_post_processor(CoverArtPP(ydl, s.cover), when="before_dl")
+    if convert:  # before tags and thumbnail, which then see the WebM
+        ydl._pps["post_process"].insert(0, ToVP9PP(ydl, cut_progress, cancelled))
+    if cut is not None:
+        # must run before audio extraction / remuxing, so it goes first in the post_process list
+        ydl._pps["post_process"].insert(0, CutPP(ydl, cut, s.mode == "Audio only", cut_progress, cancelled,
+                                                 vp9=convert))
+    return ydl
+
+
+def _download_streams(raw, s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, convert):
+    """Download and merge only: the post-processing steps are taken out (finish() runs them). yt-dlp's own
+    fixes and the merge run here (they come with the download, not from the post-processing list)."""
+    with _make_ydl(s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, convert) as ydl:
+        held = _HoldPP(ydl)  # the full info where processing would start (the result keeps only the file name)
+        ydl._pps["post_process"], ydl._pps["after_move"] = [held], []
         raw = copy.deepcopy(raw)
         if s.tags:
             tags = source_tags(raw)
             raw.update({f"meta_{k}": v for k, v in tags.items()})  # FFmpegMetadata writes every meta_ field
             raw["meta_comment"] = source_comment(tags)
-            ydl.add_post_processor(SourceTagsPP(ydl, tags))
-        return ydl.process_ie_result(raw, download=True)
+        ydl.process_ie_result(raw, download=True)
+    info = held.info
+    if not info or not info.get("filepath") or not os.path.isfile(info["filepath"]):
+        raise RuntimeError("The download finished but its file is missing.")
+    info["__postprocessors"] = []  # the merge and fixes ran already
+    info.pop("__files_to_move", None)
+    return info
+
+
+class _HoldPP(PostProcessor):
+    def __init__(self, downloader):
+        super().__init__(downloader)
+        self.info = None
+
+    def run(self, info):
+        self.info = dict(info)
+        return [], info
+
+
+def _process(f, tmp, pp_hook, cut_progress, cancelled):
+    with _make_ydl(f.s, tmp, None, pp_hook, f.cut, cut_progress, cancelled, f.convert) as ydl:
+        if f.s.tags:
+            ydl.add_post_processor(SourceTagsPP(ydl, source_tags(f.info)))
+        info = dict(f.info)
+        return ydl.post_process(info["filepath"], info)
 
 
 __all__ = [
     "MODES", "VIDEO_FORMATS", "AUDIO_FORMATS", "AUDIO_QUALITIES", "VIDEO_FORMAT_HELP", "DownloadCancelled",
     "Entry", "Playlist", "VideoInfo", "Settings", "classify_link", "playlist_url", "video_url",
-    "fetch_playlist", "fetch_video", "download", "final_ext", "safe_filename", "unique_base",
+    "fetch_playlist", "fetch_video", "download", "fetch", "finish", "Fetched", "final_ext", "safe_filename",
+    "unique_base",
     "clean_error", "fmt_duration", "fmt_bytes", "find_ffmpeg", "resource_path", "app_dir",
 ]
