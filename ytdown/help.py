@@ -18,7 +18,14 @@ GUIDE = [
         "Name: type the file name. Problems are shown under it while you type (characters Windows doesn't "
         "allow, reserved names like CON, the same name as another video, or a file already in the save folder). "
         "Before downloading you can let the app fix them or rename them yourself.",
-        "Mode: Video + audio, Video only (no sound), or Audio only.",
+        "Mode: Video + audio, Video only (no sound), Audio only, or Chapters only: nothing is downloaded, only the "
+        "video's chapter list is saved, in the format chosen on the card: a YouTube-style list (0:00 Intro), a CUE "
+        "sheet, Matroska XML or OGM for MKVToolNix, FFmpeg metadata, WebVTT or JSON.",
+        "Chapters (the button next to Cut, coloured when chapters are saved) opens a menu: the video's chapters in "
+        "the file, so players can jump between them (VLC: Playback > Chapter), and/or also a chapters file next to "
+        "it with the same name, in any of the formats above. "
+        "With a cut, only the chapters in it are kept, timed from the cut's start. The card says how many chapters a "
+        "video has; WAV can't hold them, but can have a chapters file (a CUE sheet suits it).",
         "Quality: only the resolutions the video really has. Format: MP4 · H.264 plays everywhere; MKV and "
         "WebM keep the highest quality. For audio: MP3, M4A, Opus, WAV or FLAC.",
         "Cover (audio only): the video thumbnail as cover art, so players like VLC show a picture. 16:9 cuts off black "
@@ -50,8 +57,8 @@ GUIDE = [
     ]),
     ("Downloading", [
         "Download all runs the queue one video at a time. Cancel stops; Retry continues where it stopped.",
-        "The icons on a card's picture show what's saved: film and note (video with sound), film (no sound), or a "
-        "note (audio only).",
+        "The icons on a card's picture show what's saved: film and note (video with sound), film (no sound), a "
+        "note (audio only), or a list (chapters only).",
         "There's a pause of 5 to 10 seconds between downloads, and playlist videos are only read when they're "
         "downloaded or cut: asking YouTube too much makes it want a sign-in. Until then their card offers the common "
         "qualities, and takes the closest one the video has.",

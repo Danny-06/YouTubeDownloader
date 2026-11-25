@@ -25,7 +25,8 @@ from .widgets import PopupMenu, draw_icon, place_cursor
 THUMB = (128, 72)
 CARD_H = 122  # logical px; every card has the same height so positions are simple arithmetic
 GAP = 8
-MODE_ICONS = {"Video + audio": ("film", "note"), "Video only": ("film",), "Audio only": ("note",)}  # what you get
+MODE_ICONS = {"Video + audio": ("film", "note"), "Video only": ("film",), "Audio only": ("note",),
+              E.CHAPTERS_ONLY: ("list",)}  # what you get
 EDITABLE = ("ready", "queued", "failed", "cancelled")
 
 
@@ -77,6 +78,11 @@ class Item:
         meta = " · ".join(x for x in (self.info.channel, E.fmt_duration(self.info.duration)) if x)
         if len(self.info.audio_tracks) > 1:
             meta += f" · {len(self.info.audio_tracks)} audio languages"
+        n = self.info.chapters
+        if n:
+            meta += f" · {n} chapter{'s' if n != 1 else ''}"
+        elif n == 0 and self.settings is not None and self.settings.mode == E.CHAPTERS_ONLY:
+            meta += " · no chapters"
         if self.cut is not None:
             meta += f" · ✂ {self.cut.describe()}"
         if self.settings is not None and self.settings.thumb:
@@ -106,6 +112,9 @@ def controls_for(it):
     ok = info is not None and it.status in EDITABLE
     audio = s.mode == "Audio only"
     out = [("mode", 124, E.MODES, s.mode, ok, "")]
+    if s.mode == E.CHAPTERS_ONLY:
+        out.append(("chformat", 210, E.CHAPTER_FORMATS, s.chapters_format, ok, ""))
+        return out
     if audio:
         out.append(("aquality", 92, E.AUDIO_QUALITIES, s.audio_quality, ok and s.audio_format not in E.LOSSLESS, ""))
         out.append(("aformat", 84, E.AUDIO_FORMATS, s.audio_format, ok, ""))
@@ -123,6 +132,56 @@ def controls_for(it):
         out.append(("lang", 170 if audio else 196, tracks, s.audio_lang if s.audio_lang else tracks[0][0], ok,
                     "Audio: "))
     return out
+
+
+def can_embed_chapters(s):
+    return not (s.mode == "Audio only" and s.audio_format in E.NO_CHAPTER_FORMATS)
+
+
+def chapters_label(s):
+    """What the Chapters button says: chapters in the file, and the chapters file saved next to it."""
+    inside = s.chapters and can_embed_chapters(s)
+    ext = E.CHAPTER_EXT.get(s.chapters_file)
+    if inside and ext:
+        return f"Chapters + .{ext}"
+    if ext:
+        return f"Chapters .{ext}"
+    return "Chapters" if inside else "No chapters"
+
+
+def chapters_menu(s, changed):
+    """The Chapters menu (cards and defaults): in the file or not, and a chapters file in one of the formats.
+    changed() is called after a choice."""
+    def pick(**kw):
+        for k, v in kw.items():
+            setattr(s, k, v)
+        changed()
+
+    embed = can_embed_chapters(s)
+    entries = [
+        {"label": "Chapters in the file" if embed else f"Chapters in the file ({s.audio_format} can't)",
+         "checked": s.chapters and embed, "enabled": embed, "command": lambda: pick(chapters=True)},
+        {"label": "No chapters in the file", "checked": not (s.chapters and embed), "enabled": embed,
+         "command": lambda: pick(chapters=False)},
+        None,
+        {"label": "No chapters file", "checked": not s.chapters_file, "command": lambda: pick(chapters_file="")},
+    ]
+    for v, label in E.CHAPTER_FORMATS:
+        entries.append({"label": f"Also save {label}",
+                        "checked": s.chapters_file == v, "command": lambda v=v: pick(chapters_file=v)})
+    return entries
+
+
+def chapters_toggle(it):
+    """The card's Chapters button: (label, highlighted, enabled), or None when it has none (chapters only)."""
+    s, info = it.settings, it.info
+    if s is None or s.mode == E.CHAPTERS_ONLY:
+        return None
+    ok = info is not None and it.status in EDITABLE
+    if info is not None and info.chapters == 0:
+        return "No chapters", False, False
+    label = chapters_label(s)
+    return label, label != "No chapters", ok
 
 
 class VirtualQueue(tk.Frame):
@@ -517,6 +576,12 @@ class VirtualQueue(tk.Frame):
         cut_w = p(96)
         cx = self._button(right, fy, cut_w, fh, E.fmt_time(it.cut.length) if it.cut else "Cut", it,
                           "cut", "accent" if it.cut else "secondary", enabled=editable, icon="scissors")
+        toggle = chapters_toggle(it)
+        if toggle is not None:  # opens the Chapters menu; coloured when chapters are saved in some way
+            label, on, enabled = toggle
+            bw = max(p(122), self.f_text.measure(label) + p(15 + 6 + 24))
+            cx = self._button(cx - p(6), fy, bw, fh, label, it, "chapters", "accent" if on else "secondary",
+                              enabled=enabled, icon="list")
         ext = "." + E.final_ext(it.settings) if (it.settings and it.info) else ""
         ex = cx - p(8) - p(54)
         c.create_text(ex, fy + fh / 2, text=ext, anchor="w", font=self.f_text, fill=col["muted"], tags="draw")
@@ -628,6 +693,11 @@ class VirtualQueue(tk.Frame):
                 subprocess.Popen(["explorer", "/select,", os.path.normpath(it.path)])
         elif action == "cut":
             app.open_cutter(it)
+        elif action == "chapters":
+            p = PopupMenu.current
+            if p is not None and getattr(p, "_card_dd", None) == (it.uid, "chapters"):
+                return  # clicking it again closes it
+            self.after_idle(lambda: self._open_chapters_menu(it))
         elif action == "thumb":
             # after this click: the menu would be closed by it, and the file window would keep the mouse
             if it.settings.thumb:
@@ -663,6 +733,16 @@ class VirtualQueue(tk.Frame):
                          initial=next((i for i, (v, _) in enumerate(pairs) if v == current), -1))
         menu._card_dd = (it.uid, key)
 
+    def _open_chapters_menu(self, it):
+        box = next((h for h in self.hits if h[4] is it and h[5] == "chapters"), None)
+        if box is None:
+            return
+        rx, ry = self.canvas.winfo_rootx(), self.canvas.winfo_rooty()
+        menu = PopupMenu(self.app.root, chapters_menu(it.settings, self.schedule), int(rx + box[0]),
+                         int(ry + box[3] + self.px(4)), min_width=int(box[2] - box[0]),
+                         flip_y=int(ry + box[1] - self.px(4)))
+        menu._card_dd = (it.uid, "chapters")
+
     def _choose(self, it, key, v):
         s = it.settings
         if key == "mode":
@@ -682,7 +762,9 @@ class VirtualQueue(tk.Frame):
         elif key == "lang":
             tracks = it.info.audio_tracks
             s.audio_lang = None if v == tracks[0][0] else v
-        if key in ("mode", "vformat", "aformat"):
+        elif key == "chformat":
+            s.chapters_format = v
+        if key in ("mode", "vformat", "aformat", "chformat"):
             self.app.schedule_names()  # the extension changed
         self.schedule()
 

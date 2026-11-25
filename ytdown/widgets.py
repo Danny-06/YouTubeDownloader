@@ -257,6 +257,12 @@ def draw_icon(name, px, col):
             d.rectangle([0.30 * s, 0.66 * s, 0.50 * s, 0.82 * s], fill=clear)
             d.polygon(P((0.48, 0.12), (0.48, 0.40), (0.68, 0.26)), fill=col)  # top: to the right
             d.polygon(P((0.52, 0.60), (0.52, 0.88), (0.32, 0.74)), fill=col)  # bottom: to the left
+        elif name == "list":  # a chapter list: dots with lines
+            w = max(2, int(s * 0.1))
+            for y in (0.24, 0.5, 0.76):
+                r = 0.075
+                d.ellipse([(0.16 - r) * s, (y - r) * s, (0.16 + r) * s, (y + r) * s], fill=col)
+                d.line(P((0.34, y), (0.88, y)), fill=col, width=w)
         elif name == "check":
             d.line(P((0.16, 0.54), (0.40, 0.78), (0.84, 0.26)), fill=col, width=max(2, int(s * 0.12)), joint="curve")
         elif name == "film":

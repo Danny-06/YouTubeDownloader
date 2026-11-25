@@ -22,7 +22,8 @@ from yt_dlp.utils import DownloadCancelled
 from . import selfrepair
 
 # ---- choices shown in the UI -------------------------------------------------
-MODES = ("Video + audio", "Video only", "Audio only")
+CHAPTERS_ONLY = "Chapters only"  # no download: only the video's chapter list, as a text file
+MODES = ("Video + audio", "Video only", "Audio only", CHAPTERS_ONLY)
 VIDEO_FORMATS = ("MP4 · H.264", "MP4 · Best", "MKV · Best", "WebM · VP9/AV1")
 AUDIO_FORMATS = ("MP3", "M4A", "Opus", "WAV", "FLAC")
 AUDIO_QUALITIES = ("Best", "256 kbps", "192 kbps", "128 kbps")
@@ -30,6 +31,13 @@ LOSSLESS = ("WAV", "FLAC")
 COVER_STYLES = [("Square", "Square cover"), ("Full frame", "16:9 cover"), ("Original", "Original cover"),
                 ("Off", "No cover")]
 NO_COVER_FORMATS = ("WAV",)  # can't hold a picture
+NO_CHAPTER_FORMATS = ("WAV",)  # can't hold chapters
+CHAPTER_FORMATS = [("YouTube", "YouTube list (.txt)"), ("CUE", "CUE sheet (.cue)"),
+                   ("Matroska XML", "Matroska XML (.xml)"), ("OGM", "OGM / MKVToolNix (.txt)"),
+                   ("FFmetadata", "FFmpeg metadata (.ffmetadata)"), ("WebVTT", "WebVTT (.vtt)"),
+                   ("JSON", "JSON (.json)")]
+CHAPTER_EXT = {"YouTube": "txt", "CUE": "cue", "Matroska XML": "xml", "OGM": "txt", "FFmetadata": "ffmetadata",
+               "WebVTT": "vtt", "JSON": "json"}
 IMAGE_TYPES = ("jpg", "jpeg", "jfif", "png", "webp", "avif", "bmp", "gif", "tif", "tiff")
 
 VIDEO_FORMAT_HELP = {
@@ -221,6 +229,7 @@ class VideoInfo:
     audio_tracks: list  # [(language code or None, label)], more than one only for dubbed videos
     thumb_url: str = None
     full: bool = True  # False: only what a playlist tells; qualities and audio languages aren't known yet
+    chapters: int = None  # how many chapters the video has; None: not known (not read yet)
 
 
 COMMON_HEIGHTS = (2160, 1440, 1080, 720, 480, 360)  # offered until the video is read
@@ -378,6 +387,7 @@ def video_info(info, url):
         heights=heights,
         audio_tracks=_audio_tracks(formats),
         thumb_url=f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg" if vid else info.get("thumbnail"),
+        chapters=len(info.get("chapters") or []),
     )
 
 
@@ -393,12 +403,17 @@ class Settings:
     tags: bool = True  # title, artist and where it comes from, as tags in the file
     cover: str = "Square"  # audio only: thumbnail as cover art: COVER_STYLES
     thumb: str = ""  # an own image instead of YouTube's thumbnail, put in the file (video too)
+    chapters: bool = True  # the video's chapters in the file (when it has some and the format holds them)
+    chapters_format: str = "YouTube"  # Chapters only: the file's format, CHAPTER_FORMATS
+    chapters_file: str = ""  # video / audio: also save the chapters as a file next to it, in this format ("": no)
 
     def copy(self):
         return Settings(**self.__dict__)
 
 
 def final_ext(s):
+    if s.mode == CHAPTERS_ONLY:
+        return CHAPTER_EXT.get(s.chapters_format, "txt")
     if s.mode == "Audio only":
         return s.audio_format.lower()
     return s.video_format.split(" ")[0].lower()
@@ -542,9 +557,129 @@ class CutPP(PostProcessor):
         if not os.path.isfile(dst):
             raise RuntimeError("Cutting failed: no file was made")
         os.replace(dst, src)
-        info["duration"] = c.length
-        info.pop("chapters", None)
+        full = info.get("duration")
+        start = c.start
+        if not self.audio_only and not c.exact:
+            # a fast cut starts at the keyframe before the cut: the chapters move by what that adds at the start
+            length = media_duration(src)
+            if length and length > c.length + 0.05:
+                start = max(0.0, c.start - (length - c.length))
+        info["duration"] = c.end - start
+        info["chapters"] = clip_chapters(info.get("chapters"), Cut(start, c.end), full)
         return [], info
+
+
+def clip_chapters(chapters, cut, duration=None):
+    """The chapters within a cut, with times from the cut's start (the first one then starts at 0). Bits of chapters
+    shorter than a second at the cut's edges are dropped."""
+    out, within = [], []
+    chapters = chapters or []
+    for i, ch in enumerate(chapters):
+        start = ch.get("start_time") or 0.0
+        end = ch.get("end_time")
+        if end is None:
+            end = chapters[i + 1].get("start_time") if i + 1 < len(chapters) else (duration or cut.end)
+        a, b = max(start, cut.start), min(end, cut.end)
+        if b > a:
+            within.append((b - a, {**ch, "start_time": a - cut.start, "end_time": b - cut.start}))
+            if b - a >= 1.0:
+                out.append(within[-1][1])
+    if not out and within:  # a cut shorter than a second: the chapter it's in
+        out = [max(within, key=lambda x: x[0])[1]]
+    if out:
+        out[0]["start_time"] = 0.0  # what was before it is a cut-off bit of the chapter before
+    return out
+
+
+def chapters_text(chapters, fmt="YouTube", meta=None, duration=None, audio_file=None):
+    """The chapters as a file in one of CHAPTER_FORMATS. meta: {'title', 'channel', 'url'} of the video; audio_file:
+    the file a CUE sheet points to."""
+    meta = meta or {}
+    rows = []
+    for i, c in enumerate(chapters):
+        start = max(0.0, float(c.get("start_time") or 0.0))
+        end = c.get("end_time")
+        if end is None:
+            end = chapters[i + 1].get("start_time") if i + 1 < len(chapters) else duration
+        end = float(end) if end is not None else start
+        rows.append((start, max(start, end), (c.get("title") or "").strip() or f"Chapter {i + 1}"))
+
+    def hms(t, sep=".", digits=3):
+        ms = int(round(t * 1000))
+        frac = f"{ms % 1000:03d}".ljust(digits, "0")
+        return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d}{sep}{frac}"
+
+    if fmt == "CUE":
+        def q(text):
+            return '"' + str(text).replace('"', "'") + '"'
+
+        out = []
+        if meta.get("title"):
+            out.append(f"TITLE {q(meta['title'])}")
+        if meta.get("channel"):
+            out.append(f"PERFORMER {q(meta['channel'])}")
+        name = audio_file or "audio.mp3"
+        out.append(f"FILE {q(name)} {'MP3' if name.lower().endswith('.mp3') else 'WAVE'}")
+        for n, (start, _end, title) in enumerate(rows, 1):
+            frames = int(round(start * 75))  # CUE times are minutes:seconds:frames, 75 frames a second
+            out += [f"  TRACK {n:02d} AUDIO", f"    TITLE {q(title)}",
+                    f"    INDEX 01 {frames // 4500:02d}:{frames // 75 % 60:02d}:{frames % 75:02d}"]
+        return "\n".join(out) + "\n"
+    if fmt == "Matroska XML":
+        from xml.sax.saxutils import escape
+
+        out = ['<?xml version="1.0" encoding="UTF-8"?>', '<!DOCTYPE Chapters SYSTEM "matroskachapters.dtd">',
+               "<Chapters>", "  <EditionEntry>"]
+        for start, end, title in rows:
+            out += ["    <ChapterAtom>", f"      <ChapterTimeStart>{hms(start, digits=9)}</ChapterTimeStart>",
+                    f"      <ChapterTimeEnd>{hms(end, digits=9)}</ChapterTimeEnd>", "      <ChapterDisplay>",
+                    f"        <ChapterString>{escape(title)}</ChapterString>",
+                    "        <ChapterLanguage>und</ChapterLanguage>", "      </ChapterDisplay>", "    </ChapterAtom>"]
+        out += ["  </EditionEntry>", "</Chapters>"]
+        return "\n".join(out) + "\n"
+    if fmt == "OGM":
+        out = []
+        for n, (start, _end, title) in enumerate(rows, 1):
+            out += [f"CHAPTER{n:02d}={hms(start)}", f"CHAPTER{n:02d}NAME={title}"]
+        return "\n".join(out) + "\n"
+    if fmt == "FFmetadata":
+        def esc(text):
+            return re.sub(r"([\\=;#\n])", r"\\\1", str(text))
+
+        out = [";FFMETADATA1"]
+        if meta.get("title"):
+            out.append(f"title={esc(meta['title'])}")
+        if meta.get("channel"):
+            out.append(f"artist={esc(meta['channel'])}")
+        for start, end, title in rows:
+            out += ["", "[CHAPTER]", "TIMEBASE=1/1000", f"START={int(round(start * 1000))}",
+                    f"END={int(round(end * 1000))}", f"title={esc(title)}"]
+        return "\n".join(out) + "\n"
+    if fmt == "WebVTT":
+        out = ["WEBVTT", ""]
+        for n, (start, end, title) in enumerate(rows, 1):
+            out += [str(n), f"{hms(start)} --> {hms(end)}", title.replace("-->", "->"), ""]
+        return "\n".join(out)
+    if fmt == "JSON":
+        import json
+
+        data = {k: v for k, v in (("title", meta.get("title")), ("channel", meta.get("channel")),
+                                  ("url", meta.get("url"))) if v}
+        data["chapters"] = [{"start": round(s, 3), "end": round(e, 3), "title": t} for s, e, t in rows]
+        return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    # YouTube: as in a video description, one line each, '0:00 Intro'
+    long = any(start >= 3600 for start, _e, _t in rows)
+    lines = []
+    for start, _end, title in rows:
+        t = int(round(start))
+        stamp = f"{t // 3600}:{t // 60 % 60:02d}:{t % 60:02d}" if long else fmt_time(t)
+        lines.append(f"{stamp} {title}")
+    return "\n".join(lines) + "\n"
+
+
+def wants_chapters(s):
+    return s.chapters and s.mode != CHAPTERS_ONLY and not (s.mode == "Audio only"
+                                                            and s.audio_format in NO_CHAPTER_FORMATS)
 
 
 VP9_CODECS = ("vp9", "vp09", "av01")
@@ -595,6 +730,17 @@ def run_ffmpeg(args, length=None, progress=None, cancelled=None):
             proc.kill()
     if proc.returncode != 0:
         raise RuntimeError((err.strip().splitlines() or ["ffmpeg error"])[-1])
+
+
+def media_duration(path):
+    """Length of a media file in seconds, as ffmpeg reads it (None when it can't tell)."""
+    import subprocess
+
+    flags = 0x08000000 if sys.platform == "win32" else 0
+    err = subprocess.run([find_ffmpeg() or "ffmpeg", "-hide_banner", "-nostdin", "-i", path], capture_output=True,
+                         text=True, encoding="utf-8", errors="replace", creationflags=flags).stderr
+    m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", err)
+    return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else None
 
 
 def stream_codecs(path):
@@ -728,9 +874,9 @@ def build_options(s, outdir, filename, cut=None, vp9_conversion=False):
             opts["format_sort"] = ["aext:m4a"]
         elif codec == "opus":
             opts["format_sort"] = ["acodec:opus"]
-        if s.tags:
-            opts["postprocessors"].append({"key": "FFmpegMetadata", "add_metadata": True,
-                                           "add_chapters": cut is None, "add_infojson": False})
+        if s.tags or wants_chapters(s):
+            opts["postprocessors"].append({"key": "FFmpegMetadata", "add_metadata": s.tags,
+                                           "add_chapters": wants_chapters(s), "add_infojson": False})
         if wants_cover(s):
             opts["writethumbnail"] = not s.thumb
             opts["postprocessors"].append({"key": "EmbedThumbnail", "already_have_thumbnail": False})
@@ -764,9 +910,9 @@ def build_options(s, outdir, filename, cut=None, vp9_conversion=False):
         opts["format"] = f"bv{h}{vfilter}/bv{h}/bv"
         opts["postprocessors"].append({"key": "FFmpegVideoRemuxer",
                                        "preferedformat": "mkv" if vp9_conversion else container})
-    if s.tags:
-        opts["postprocessors"].append({"key": "FFmpegMetadata", "add_metadata": True, "add_chapters": False,
-                                       "add_infojson": False})
+    if s.tags or wants_chapters(s):
+        opts["postprocessors"].append({"key": "FFmpegMetadata", "add_metadata": s.tags,
+                                       "add_chapters": wants_chapters(s), "add_infojson": False})
     return opts
 
 
@@ -835,7 +981,58 @@ class SourceTagsPP(PostProcessor):
         f.add(COMM(encoding=1, lang="eng", desc="", text=[source_comment(self.tags)]))
         if version == 3:
             f.update_to_v23()
+        save_id3_keeping_chapter_order(f, version)
+
+
+def save_id3_keeping_chapter_order(f, version):
+    """mutagen writes the frames sorted by size, which shuffles the chapters (CHAP frames); ffmpeg and some players
+    take them in the file's order. They're written last instead, in time order."""
+    from mutagen.id3 import _tags
+
+    chapters = sorted((x for x in f.values() if x.FrameID in ("CTOC", "CHAP")),
+                      key=lambda x: (x.FrameID != "CTOC", getattr(x, "start_time", 0)))
+    if not chapters:
         f.save(v2_version=version)
+        return
+
+    def write(config):
+        rest = _tags.ID3Tags._write(f, config)
+        return rest + bytearray().join(_tags.save_frame(x, config=config) for x in chapters)
+
+    for x in chapters:
+        del f[x.HashKey]
+    f._write = write
+    try:
+        f.save(v2_version=version)
+    finally:
+        del f._write
+        for x in chapters:
+            f.add(x)
+
+
+class FlacChaptersPP(PostProcessor):
+    """ffmpeg leaves the chapters out of FLAC: they're written as tags, the way Ogg files have them
+    (CHAPTER000=0:00:12.000, CHAPTER000NAME=Intro), which players such as VLC and foobar2000 read."""
+
+    def run(self, info):
+        chapters = info.get("chapters") or []
+        if not chapters or not info["filepath"].lower().endswith(".flac"):
+            return [], info
+        try:
+            from mutagen.flac import FLAC
+
+            f = FLAC(info["filepath"])
+            for k in [k for k in f.keys() if re.fullmatch(r"chapter\d+(name)?", k, re.I)]:
+                del f[k]
+            for i, c in enumerate(chapters):
+                t = max(0.0, c.get("start_time") or 0.0)
+                ms = int(round(t * 1000))
+                f[f"CHAPTER{i:03d}"] = f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d}.{ms % 1000:03d}"
+                f[f"CHAPTER{i:03d}NAME"] = (c.get("title") or "").strip() or f"Chapter {i + 1}"
+            f.save()
+        except Exception as ex:
+            self.report_warning(f"Couldn't write the chapters: {ex}")
+        return [], info
 
     def _vorbis(self, path):
         import mutagen
@@ -1049,6 +1246,11 @@ def fetch(url, s, outdir, key, progress_hook=None, pp_hook=None, cut=None, cance
     again). Raise DownloadCancelled from a hook to stop.
     """
     os.makedirs(outdir, exist_ok=True)
+    if s.mode == CHAPTERS_ONLY:
+        raw = read_raw(url, cancelled)
+        if not raw.get("chapters"):
+            raise RuntimeError("This video has no chapters.")
+        return Fetched(url, s, outdir, key, cut, False, raw)
     with _reads_lock:
         hit = _reads.get(_read_key(url))
     old = hit is not None and time.time() - hit[0] > 600
@@ -1077,6 +1279,8 @@ def fetch(url, s, outdir, key, progress_hook=None, pp_hook=None, cut=None, cance
 def finish(f, filename, pp_hook=None, cut_progress=None, cancelled=None):
     """Second half: cut, convert, tags, cover; then the file goes to outdir/filename.ext (numbered if taken).
     Returns its path."""
+    if f.s.mode == CHAPTERS_ONLY:
+        return _write_chapters(f, filename)
     tmp = work_dir(f.outdir, f.key)
     open(os.path.join(tmp, PROCESSING_MARK), "w").close()
     info = _process(f, tmp, pp_hook, cut_progress, cancelled)
@@ -1090,7 +1294,40 @@ def finish(f, filename, pp_hook=None, cut_progress=None, cancelled=None):
     target = os.path.join(f.outdir, f"{unique_base(f.outdir, filename, ext)}.{ext}")
     os.replace(produced, target)
     remove_work_dir(f.outdir, f.key)
+    chapters = (info or {}).get("chapters") or []  # (cut and moved like the file's own, when it's cut)
+    if f.s.chapters_file in CHAPTER_EXT and chapters:
+        try:
+            write_chapters_file(f.outdir, os.path.splitext(os.path.basename(target))[0], f.s.chapters_file, chapters,
+                                f.info, f.url, (info or {}).get("duration"), audio_file=os.path.basename(target))
+        except OSError as ex:
+            raise RuntimeError(f"Saved {os.path.basename(target)}, but not its chapters file: {ex}")
     return target
+
+
+def write_chapters_file(outdir, name, fmt, chapters, raw, url, duration, audio_file):
+    """The chapters as a file outdir/name.ext (numbered if taken). Returns its path."""
+    ext = CHAPTER_EXT.get(fmt, "txt")
+    target = os.path.join(outdir, f"{unique_base(outdir, name, ext)}.{ext}")
+    meta = {"title": raw.get("title"), "channel": raw.get("channel") or raw.get("uploader"),
+            "url": raw.get("webpage_url") or url}
+    with open(target + ".part", "w", encoding="utf-8", newline="\r\n") as out:
+        out.write(chapters_text(chapters, fmt, meta, duration, audio_file=audio_file))
+    os.replace(target + ".part", target)
+    return target
+
+
+def _write_chapters(f, filename):
+    chapters = f.info.get("chapters") or []
+    if f.cut is not None:
+        chapters = clip_chapters(chapters, f.cut, f.info.get("duration"))
+        if not chapters:
+            raise RuntimeError("The cut has no chapters in it.")
+    ext = final_ext(f.s)
+    base = unique_base(f.outdir, filename, ext)
+    duration = f.cut.length if f.cut is not None else f.info.get("duration")
+    # a CUE sheet points to the audio next to it: the same name, in the default audio format
+    return write_chapters_file(f.outdir, base, f.s.chapters_format, chapters, f.info, f.url, duration,
+                               audio_file=f"{base}.{f.s.audio_format.lower()}")
 
 
 def download(url, s, outdir, filename, key, progress_hook=None, pp_hook=None, cut=None, cut_progress=None,
@@ -1116,6 +1353,8 @@ def _make_ydl(s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, conv
             ydl.add_post_processor(VideoThumbPP(ydl, thumb))
     elif opts.get("writethumbnail"):
         ydl.add_post_processor(CoverArtPP(ydl, s.cover), when="before_dl")
+    if wants_chapters(s) and s.mode == "Audio only" and s.audio_format == "FLAC":
+        ydl.add_post_processor(FlacChaptersPP(ydl))
     if convert:  # before tags and thumbnail, which then see the WebM
         ydl._pps["post_process"].insert(0, ToVP9PP(ydl, cut_progress, cancelled))
     if cut is not None:
@@ -1164,7 +1403,7 @@ def _process(f, tmp, pp_hook, cut_progress, cancelled):
 
 
 __all__ = [
-    "MODES", "VIDEO_FORMATS", "AUDIO_FORMATS", "AUDIO_QUALITIES", "VIDEO_FORMAT_HELP", "DownloadCancelled",
+    "MODES", "CHAPTERS_ONLY", "VIDEO_FORMATS", "AUDIO_FORMATS", "AUDIO_QUALITIES", "VIDEO_FORMAT_HELP", "DownloadCancelled",
     "Entry", "Playlist", "VideoInfo", "Settings", "classify_link", "playlist_url", "video_url",
     "fetch_playlist", "fetch_video", "download", "fetch", "finish", "Fetched", "final_ext", "safe_filename",
     "unique_base",

@@ -23,12 +23,22 @@ from .version import VERSION
 from . import theme as T
 from .playlist import PlaylistDialog
 from .queue_store import PENDING, STOPPED, QueueStore
-from .queue_view import EDITABLE, Item, VirtualQueue, ellipsize
+from .queue_view import EDITABLE, Item, VirtualQueue, chapters_label, chapters_menu, ellipsize
 from .widgets import (ChoiceDialog, Dropdown, MenuBar, PopupMenu, ThumbLoader, arrows_leave_selection, button, center_on, dark_titlebar, frozen, grab_free_while_minimized, keep_on_screen,
-                      center_screen, click_anywhere, prepare_dialog, set_window_icon, show_dialog)
+                      center_screen, click_anywhere, icon, prepare_dialog, set_window_icon, show_dialog)
 
 APP_NAME = "YouTube Downloader"
 MIN_SIZE = (980, 740)  # it opens at this size; the defaults panel needs it in audio mode
+CHAPTER_FORMAT_HELP = {
+    "YouTube": "One line per chapter, 0:00 Intro, as in YouTube descriptions. Paste it anywhere.",
+    "CUE": "For audio players and CD tools: each chapter becomes a track of the audio file next to it (same name, "
+           "your default audio format; edit the FILE line if it differs).",
+    "Matroska XML": "For MKVToolNix: add it to an MKV/WebM as its chapters.",
+    "OGM": "CHAPTER01=00:00:00.000 lines: MKVToolNix, Handbrake, ffmpeg-based tools.",
+    "FFmetadata": "ffmpeg's own format: ffmpeg -i video -i file -map_chapters 1 adds them to a video.",
+    "WebVTT": "Chapter track for web video players (HTML <track kind=\"chapters\">).",
+    "JSON": "Title, link and each chapter's start, end and title, for scripts and other programs.",
+}
 SETTINGS_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "YouTubeDownloader")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
 PAUSE = (5.0, 10.0)  # seconds between two downloads, what yt-dlp recommends for YouTube
@@ -435,10 +445,11 @@ class App:
         ctk.CTkLabel(side, text="Defaults for new videos", font=T.font(15, "bold"), text_color=T.TEXT,
                      anchor="w").grid(row=0, column=0, sticky="ew", pady=(12, 8), **pad)
 
-        seg_values = {"Video + audio": "Video", "Video only": "No audio", "Audio only": "Audio"}
+        seg_values = {"Video + audio": "Video", "Video only": "No audio", "Audio only": "Audio",
+                      E.CHAPTERS_ONLY: "Chapters"}
         self.seg_map = {v: k for k, v in seg_values.items()}
         self.mode_seg = ctk.CTkSegmentedButton(side, values=list(seg_values.values()), command=self._default_mode,
-                                               font=T.font(13), height=32, corner_radius=8,
+                                               font=T.font(12), height=32, corner_radius=8,
                                                fg_color=T.FIELD, unselected_color=T.FIELD,
                                                unselected_hover_color=T.FIELD_HOVER, selected_color=T.ACCENT,
                                                selected_hover_color=T.ACCENT_HOVER, text_color=T.TEXT)
@@ -470,12 +481,29 @@ class App:
         self.d_cover = Dropdown(side, E.COVER_STYLES, self.defaults.cover, command=self._default_changed,
                                 width=264, height=32)
         self.audio_fields += [field(12, "Cover art (video thumbnail)", self.d_cover), self.d_cover]
+        self.d_chformat = Dropdown(side, E.CHAPTER_FORMATS, self.defaults.chapters_format,
+                                   command=self._default_changed, width=264, height=32)
+        self.chapters_help = ctk.CTkLabel(side, text="", font=T.font(12), text_color=T.MUTED, anchor="w",
+                                          justify="left", wraplength=260)
+        self.chapters_help.grid(row=5, column=0, sticky="ew", pady=(0, 10), **pad)
+        self.chapters_fields = [field(3, "Chapters format", self.d_chformat), self.d_chformat, self.chapters_help]
+        checks = self.checks = ctk.CTkFrame(side, fg_color="transparent")
+        checks.grid(row=14, column=0, sticky="ew", pady=(0, 7), **pad)
+
+        def check(text, var):
+            box = ctk.CTkCheckBox(checks, text=text, variable=var, command=self._default_changed, font=T.font(13),
+                                  text_color=T.TEXT, checkbox_width=18, checkbox_height=18, corner_radius=5,
+                                  border_width=2, fg_color=T.ACCENT, hover_color=T.ACCENT_HOVER,
+                                  border_color=T.BORDER_STRONG)
+            box.pack(fill="x", anchor="w")
+            return box
+
         self.tags_var = tk.BooleanVar(value=self.defaults.tags)
-        self.tags_box = ctk.CTkCheckBox(side, text="Save video info in the file", variable=self.tags_var,
-                                        command=self._default_changed, font=T.font(13), text_color=T.TEXT,
-                                        checkbox_width=18, checkbox_height=18, corner_radius=5, border_width=2,
-                                        fg_color=T.ACCENT, hover_color=T.ACCENT_HOVER, border_color=T.BORDER_STRONG)
-        self.tags_box.grid(row=14, column=0, sticky="ew", pady=(0, 7), **pad)
+        self.tags_box = check("Save video info in the file", self.tags_var)
+        # chapters: in the file, and/or a chapters file next to it (the same menu as on the cards)
+        self.chapters_btn = button(checks, "", self._defaults_chapters_menu, kind="secondary", height=28,
+                                   image=icon("list", 15, T.TEXT), compound="left", anchor="w")
+        self.chapters_btn.pack(fill="x", pady=(6, 0))
         button(side, "Apply to all in queue", self.apply_defaults_to_all, kind="secondary", height=32).grid(
             row=15, column=0, sticky="ew", pady=(2, 0), **pad)
 
@@ -824,16 +852,34 @@ class App:
         d.audio_format = self.d_aformat.get()
         d.audio_quality = self.d_aquality.get()
         d.tags = bool(self.tags_var.get())
+        d.chapters_format = self.d_chformat.get()
         d.cover = self.d_cover.get()
         self.refresh_default_fields()
         self.save()
 
+    def _defaults_chapters_menu(self):
+        b = self.chapters_btn
+        p = PopupMenu.current
+        if p is not None and getattr(p, "_defaults_chapters", False):
+            return
+        menu = PopupMenu(self.root, chapters_menu(self.defaults, lambda: (self.refresh_default_fields(), self.save())),
+                         b.winfo_rootx(), b.winfo_rooty() + b.winfo_height() + 4, min_width=b.winfo_width(),
+                         flip_y=b.winfo_rooty() - 4)
+        menu._defaults_chapters = True
+
     def refresh_default_fields(self):
         audio = self.defaults.mode == "Audio only"
+        chapters = self.defaults.mode == E.CHAPTERS_ONLY
         for w in self.video_fields:
-            w.grid_remove() if audio else w.grid()
+            w.grid_remove() if audio or chapters else w.grid()
         for w in self.audio_fields:
             w.grid() if audio else w.grid_remove()
+        for w in self.chapters_fields:
+            w.grid() if chapters else w.grid_remove()
+        self.chapters_help.configure(text=CHAPTER_FORMAT_HELP.get(self.defaults.chapters_format, "") +
+                                     "\n\nNothing is downloaded. With a cut: the chapters in it, timed from its start.")
+        self.checks.grid_remove() if chapters else self.checks.grid()
+        self.chapters_btn.configure(text=chapters_label(self.defaults))
         self.format_help.configure(text=E.VIDEO_FORMAT_HELP.get(self.defaults.video_format, ""))
         self.d_aquality.set_state("disabled" if self.defaults.audio_format in E.LOSSLESS else "normal")
         self.d_cover.set_state("disabled" if self.defaults.audio_format in E.NO_COVER_FORMATS else "normal")
@@ -844,8 +890,9 @@ class App:
             if it.status not in ("ready", "failed", "cancelled", "queued", "fetching", "blocked"):
                 continue
             s = it.settings
-            s.mode, s.video_format, s.audio_format, s.audio_quality, s.tags, s.cover = (
-                d.mode, d.video_format, d.audio_format, d.audio_quality, d.tags, d.cover)
+            s.mode, s.video_format, s.audio_format, s.audio_quality, s.tags, s.cover, s.chapters = (
+                d.mode, d.video_format, d.audio_format, d.audio_quality, d.tags, d.cover, d.chapters)
+            s.chapters_format, s.chapters_file = d.chapters_format, d.chapters_file
             s.quality = pick_quality(d.quality, it.info.heights) if it.info else d.quality
             if it.card and it.info:
                 it.card.refresh_controls()
@@ -1151,8 +1198,11 @@ class App:
     def _started(self, it, s):
         it.pill_text = None
         self.update_item(it, "downloading", 0.0, "Starting…")
-        summary = (f"{s.audio_format}" if s.mode == "Audio only" else f"{s.quality} · {s.video_format}")
-        self.log("info", f"Downloading {ellipsize(it.title, 60)}", f"{s.mode} · {summary}")
+        if s.mode == E.CHAPTERS_ONLY:
+            self.log("info", f"Saving the chapters of {ellipsize(it.title, 60)}", "Text file")
+        else:
+            summary = (f"{s.audio_format}" if s.mode == "Audio only" else f"{s.quality} · {s.video_format}")
+            self.log("info", f"Downloading {ellipsize(it.title, 60)}", f"{s.mode} · {summary}")
         self.refresh_queue_header()
 
     def _reading(self, it):
