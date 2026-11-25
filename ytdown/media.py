@@ -359,23 +359,33 @@ def fetch_source(url):
     def https(f):
         return f.get("protocol") in ("https", "http") and f.get("url")
 
-    videos = [f for f in formats if https(f) and f.get("vcodec") != "none" and f.get("height")]  # (X: codec unknown)
+    # (X doesn't say what its single-file videos hold, and its GIFs not even their size: unknown is taken too)
+    videos = [f for f in formats if https(f) and f.get("vcodec") != "none"
+              and (f.get("height") or (f.get("vcodec") is None and f.get("acodec") != "none" and
+                                       not (f.get("format_note") or "").lower().startswith("audio")))]
+
     # Low resolution is plenty for a preview and keeps seeking fast; prefer H.264 (cheap to decode).
     def vkey(f):
         h = f.get("height") or 0
-        return (abs(h - 360) if h <= 480 else 1000 + h, 0 if (f.get("vcodec") or "").startswith("avc") else 1)
+        return (abs(h - 360) if 0 < h <= 480 else 1000 + h, 0 if (f.get("vcodec") or "").startswith("avc") else 1)
     video = min(videos, key=vkey) if videos else None
+    if video is None:  # only streamed in pieces (HLS) or otherwise unreadable here: a small copy is downloaded
+        return downloaded_source(url, info)
     audios = [f for f in formats if https(f) and f.get("acodec") not in (None, "none")
               and f.get("vcodec") in (None, "none")]
     audio = min(audios, key=lambda f: f.get("abr") or f.get("tbr") or 999) if audios else None
-    if audio is None and video is not None and video.get("acodec") != "none":
-        audio = video  # (X doesn't say what its single-file videos hold: they have sound)
-    if video is None:
-        raise RuntimeError("No preview stream is available for this video.")
-    if not duration:  # Instagram doesn't tell: ask the stream
-        duration = probe_duration(video["url"], video.get("http_headers") or headers)
+    width, height = video.get("width"), video.get("height")
+    vheaders = video.get("http_headers") or headers
+    if not duration or not height or (audio is None and video.get("acodec") is None):
+        p = probe_stream(video["url"], vheaders)  # ask the file: Instagram gives no length, X GIFs no size or sound
+        duration = duration or p["duration"]
+        width, height = width or p["width"], height or p["height"]
+        if audio is None and video.get("acodec") is None and p["audio"]:
+            audio = video
         if not duration:
             raise RuntimeError("Couldn't find out how long this video is.")
+    if audio is None and video.get("acodec") not in (None, "none"):
+        audio = video
     fps = video.get("fps") or 30
     sb = None
     boards = [f for f in formats if (f.get("format_id") or "").startswith("sb") and f.get("fragments")]
@@ -385,7 +395,7 @@ def fetch_source(url):
     video_end = stream_length(video, duration)
     duration = max(video_end or 0, stream_length(audio, duration) or 0) if video_end else duration
     src = Source(duration, fps, video["url"], audio["url"] if audio else None,
-                 dict(video.get("http_headers") or headers), video.get("width") or 16, video.get("height") or 9,
+                 dict(vheaders), width or 16, height or 9,
                  sb, (audio or {}).get("filesize") or (audio or {}).get("filesize_approx"),
                  info.get("title") or "", video.get("filesize") or video.get("filesize_approx"), video_end)
     src.page = url
@@ -393,18 +403,69 @@ def fetch_source(url):
     return src
 
 
-def probe_duration(url, headers=None):
-    """The length of a stream in seconds (ffmpeg reads its header), or 0."""
+def probe_stream(url, headers=None):
+    """What ffmpeg reads in a stream's header: {duration (s, 0 if unknown), width, height, audio (bool)}."""
     args = [_ffmpeg(), "-hide_banner", "-nostdin"]
     if headers:
         args += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())]
     try:
-        proc = subprocess.run(args + ["-i", url], capture_output=True, text=True, errors="replace",
-                              creationflags=NO_WINDOW, timeout=30)
+        err = subprocess.run(args + ["-i", url], capture_output=True, text=True, errors="replace",
+                             creationflags=NO_WINDOW, timeout=30).stderr
     except subprocess.TimeoutExpired:
-        return 0
-    m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", proc.stderr)
-    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else 0
+        err = ""
+    m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", err)
+    v = re.search(r"Stream #.*Video: .*?, (\d{2,5})x(\d{2,5})", err)
+    return {"duration": int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else 0,
+            "width": int(v.group(1)) if v else None, "height": int(v.group(2)) if v else None,
+            "audio": bool(re.search(r"Stream #.*Audio:", err))}
+
+
+PREVIEW_DIR = os.path.join(tempfile.gettempdir(), "YouTubeDownloader-preview")
+PREVIEW_COPY_MAX = 20 * 60  # seconds: longer videos aren't downloaded just for a preview
+
+
+def downloaded_source(url, info):
+    """For videos without a stream the preview can read directly (only HLS pieces): a small copy (up to 480p) is
+    downloaded and previewed. Kept for a day, so opening the cutter again is instant."""
+    import glob
+
+    import yt_dlp
+
+    formats = info.get("formats") or []
+    if formats and all(f.get("vcodec") == "none" or (f.get("format_note") or "").lower().startswith("audio")
+                       for f in formats):
+        raise RuntimeError("This post has only sound, no picture, so there's nothing to preview.")
+    if (info.get("duration") or 0) > PREVIEW_COPY_MAX:
+        raise RuntimeError("No preview: this video is only streamed in pieces, and too long to copy for a preview.")
+    os.makedirs(PREVIEW_DIR, exist_ok=True)
+    for old in glob.glob(os.path.join(PREVIEW_DIR, "*")):
+        try:
+            if time.time() - os.path.getmtime(old) > 86400:
+                os.remove(old)
+        except OSError:
+            pass
+    key = re.sub(r"[^\w-]", "_", E._read_key(url))[-80:]
+    done = glob.glob(os.path.join(PREVIEW_DIR, key + ".*"))
+    done = [p for p in done if not p.endswith((".part", ".ytdl")) and ".f" not in os.path.basename(p)[len(key):]]
+    if not done:
+        opts = dict(E.base_options(), outtmpl=os.path.join(PREVIEW_DIR, key + ".%(ext)s"), noplaylist=True,
+                    format="b[height<=480]/bv*[height<=480]+ba/wv*+ba/w/b", merge_output_format="mp4")
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.process_ie_result(dict(info), download=True)
+        except Exception as ex:
+            raise RuntimeError(f"No preview: {E.clean_error(ex)}") from None
+        done = [p for p in glob.glob(os.path.join(PREVIEW_DIR, key + ".*"))
+                if not p.endswith((".part", ".ytdl")) and ".f" not in os.path.basename(p)[len(key):]]
+        if not done:
+            raise RuntimeError("No preview stream is available for this video.")
+    if probe_stream(done[0])["height"] is None:
+        raise RuntimeError("This post has only sound, no picture, so there's nothing to preview.")
+    src = local_source(done[0])
+    src.title = info.get("title") or src.title
+    if src.duration <= 0:
+        raise RuntimeError("Couldn't find out how long this video is.")
+    return src
 
 
 def local_source(path):

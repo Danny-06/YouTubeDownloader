@@ -86,6 +86,8 @@ class Timeline(tk.Canvas):
 
     def redraw(self):
         self._pending = False
+        if not self.winfo_exists():  # (the window was closed meanwhile)
+            return
         ed, p = self.ed, self.px
         c = {k: T.pick(v) for k, v in dict(bg=T.SURFACE, field=T.FIELD, border=T.BORDER_STRONG, text=T.TEXT,
                                            muted=T.MUTED, faint=T.FAINT, accent=T.ACCENT, abg=T.ACCENT_BG,
