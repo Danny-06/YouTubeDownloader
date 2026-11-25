@@ -718,7 +718,32 @@ class App:
         self.remove_items([it])
 
     def remove_all(self):
-        self.remove_items(list(self.items))
+        doomed = [it for it in self.items if it.status not in ("downloading", "processing")]
+        if not self._confirm_remove(doomed):
+            return
+        self.remove_items(doomed)
+
+    def _confirm_remove(self, doomed):
+        """Ask before removing videos that aren't downloaded yet (only finished ones go without asking)."""
+        todo = sum(1 for it in doomed if it.status not in ("done", "unavailable"))
+        if not todo:
+            return True
+        n = len(doomed)
+        title = "Remove the video from the queue?" if n == 1 else f"Remove all {n} videos from the queue?"
+        if n == 1:
+            text = ("It isn't downloaded yet. Its name, cut and settings are lost, and a partly downloaded file is "
+                    "deleted. This can't be undone.")
+        else:
+            text = (f"{'None of them are downloaded' if todo == n else f'{todo} of them are not downloaded'} yet. "
+                    "Their names, cuts and settings are lost, and partly downloaded files are deleted. This can't be "
+                    "undone.")
+        if todo < n:
+            text += " Finished files stay in the folder."
+        if any(it.status in ("downloading", "processing") for it in self.items):
+            text += " The video being downloaded now stays."
+        return ChoiceDialog.ask(self.root, title, text, [("Keep it" if n == 1 else "Keep them", None, "ghost"),
+                                                         ("Remove" if n == 1 else "Remove all", "remove", "danger")],
+                                width=480) == "remove"
 
     def clear_finished(self):
         self.remove_items([i for i in self.items if i.status in ("done", "unavailable")])
@@ -971,7 +996,16 @@ class App:
         self.refresh_queue_header()
 
     def cancel_all(self):
-        if self.runner and self.runner.is_alive():
+        if not (self.runner and self.runner.is_alive()):
+            return
+        left = sum(1 for it in self.items if it.status in ("queued", "downloading", "processing"))
+        what = "1 video is" if left == 1 else f"{left} videos are"
+        choice = ChoiceDialog.ask(self.root, "Stop downloading?",
+                                  f"{what} still to download. {'It stays' if left == 1 else 'They stay'} in the queue: "
+                                  "Download all continues them, and the video being downloaded now continues where "
+                                  "it stopped.", [("Keep downloading", None, "ghost"), ("Stop", "stop", "danger")],
+                                  width=480)
+        if choice == "stop" and self.runner and self.runner.is_alive():
             self.cancel_flag.set()
             self.cancel_btn.configure(state="disabled")
             self.log("warn", "Cancelling…")
