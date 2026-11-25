@@ -118,7 +118,12 @@ def controls_for(it):
         return []
     ok = info is not None and it.status in EDITABLE
     audio = s.mode == "Audio only"
-    modes = [m for m in E.MODES if m != E.CHAPTERS_ONLY] if E.site_of(it.url) in E.SOCIAL else E.MODES
+    if info is not None and info.gif:
+        modes = ["Video only"]  # an X GIF has no sound
+    elif E.site_of(it.url) in E.SOCIAL:
+        modes = [m for m in E.MODES if m != E.CHAPTERS_ONLY]
+    else:
+        modes = E.MODES
     out = [("mode", 124, modes, s.mode, ok, "")]
     if s.mode == E.CHAPTERS_ONLY:
         out.append(("chformat", 210, E.CHAPTER_FORMATS, s.chapters_format, ok, ""))

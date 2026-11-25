@@ -424,6 +424,11 @@ class VideoInfo:
     chapters: int = None  # how many chapters the video has; None: not known (not read yet)
     subtitles: list = None  # [(language code, name)] uploaded by the creator; None: not known (not read yet)
 
+    @property
+    def gif(self):
+        """An X GIF: a short silent loop, so only "Video only" makes sense (its thumbnail says what it is)."""
+        return "/tweet_video_thumb/" in (self.thumb_url or "")
+
 
 COMMON_HEIGHTS = (2160, 1440, 1080, 720, 480, 360)  # offered until the video is read
 
@@ -942,7 +947,10 @@ def needs_vp9_conversion(raw, s):
     cap = 10 ** 6 if s.quality == "Best" else int(s.quality.rstrip("p"))
     best_vp9 = best_any = 0
     for f in (raw or {}).get("formats") or []:
-        vcodec, h = f.get("vcodec") or "none", f.get("height") or 0
+        vcodec, h = f.get("vcodec"), f.get("height") or 0
+        if vcodec is None and "/tweet_video/" in (f.get("url") or ""):  # an X GIF: H.264, size not given
+            vcodec, h = "avc1", h or 1
+        vcodec = vcodec or "none"
         if vcodec == "none" or not h or h > cap:
             continue
         best_any = max(best_any, h)
@@ -1155,9 +1163,10 @@ def build_options(s, outdir, filename, cut=None, vp9_conversion=False):
         ])
         opts["merge_output_format"] = "mkv" if vp9_conversion else container  # (WebM can't hold H.264)
     else:  # video only: a video-only stream, so the file has no audio track
-        opts["format"] = f"bv{h}{vfilter}/bv{h}/bv"
-        opts["postprocessors"].append({"key": "FFmpegVideoRemuxer",
-                                       "preferedformat": "mkv" if vp9_conversion else container})
+        # (an X GIF is one file that doesn't say it has no sound: taken as it is)
+        opts["format"] = f"bv{h}{vfilter}/bv{h}/bv/b[url*='/tweet_video/']"
+        if not vp9_conversion:  # (ToVP9PP makes the WebM itself; a remux after it would undo that)
+            opts["postprocessors"].append({"key": "FFmpegVideoRemuxer", "preferedformat": container})
     if s.tags or wants_chapters(s):
         opts["postprocessors"].append({"key": "FFmpegMetadata", "add_metadata": s.tags,
                                        "add_chapters": wants_chapters(s), "add_infojson": False})

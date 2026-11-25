@@ -22,6 +22,7 @@ GUIDE = [
         "Posts have no title, so the name is the account's name and the first words of the text.",
         "Their cards have no Chapters or Subtitles buttons: these sites have neither. Cut, the formats, audio only "
         "and the thumbnail work as for YouTube.",
+        "X GIFs are short videos without sound: their cards are always Video only.",
         "Instagram shows most posts, and X some, only to people who are signed in. In File > Sign-ins for X and "
         "Instagram, choose the browser you're signed in with (Firefox works best: Chrome and Edge lock their "
         "sign-ins), or a cookies.txt file. They're never used for YouTube. Cards that couldn't load try again "

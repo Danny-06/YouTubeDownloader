@@ -54,6 +54,8 @@ def from_dict(d):
     if d.get("info"):
         it.info = E.VideoInfo(**_only(E.VideoInfo, d["info"]))
         it.info.audio_tracks = [tuple(t) for t in it.info.audio_tracks]  # JSON has no tuples
+        if it.info.gif:  # no sound to take (queues from before GIFs were told apart)
+            it.settings.mode = "Video only"
     if d.get("cut"):
         it.cut = E.Cut(**_only(E.Cut, d["cut"]))
     if it.info is None:

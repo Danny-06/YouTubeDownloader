@@ -84,8 +84,11 @@ def default_download_dir():
 
 
 def fit_site(it):
-    """X and Instagram videos have no chapters: Chapters only (from the defaults) becomes Video + audio."""
-    if E.site_of(it.url) in E.SOCIAL and it.settings.mode == E.CHAPTERS_ONLY:
+    """X and Instagram videos have no chapters: Chapters only (from the defaults) becomes Video + audio.
+    X GIFs have no sound: always Video only."""
+    if it.info is not None and it.info.gif:
+        it.settings.mode = "Video only"
+    elif E.site_of(it.url) in E.SOCIAL and it.settings.mode == E.CHAPTERS_ONLY:
         it.settings.mode = "Video + audio"
 
 
@@ -760,6 +763,7 @@ class App:
         it.info = info
         it.title = info.title
         it.settings.quality = pick_quality(self.defaults.quality, info.heights)
+        fit_site(it)
         if not it.filename.strip():
             it.filename = E.safe_filename(info.title)
         it.status = "ready"
