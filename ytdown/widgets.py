@@ -319,6 +319,120 @@ def draw_icon(name, px, col):
     return draw(col)
 
 
+def site_badge(site, px, bird=False):
+    """Where a video comes from, as a small px x px tile in the site's colours ('youtube', 'x', 'instagram');
+    None for other sites. Drawn simply (not the sites' logos), readable on any thumbnail. bird: X posts get
+    Twitter's blue bird instead of the X."""
+    if site not in ("youtube", "x", "instagram"):
+        return None
+    if site == "x" and bird:
+        return _bird_badge(px)
+    s = px * 4
+    mask = Image.new("L", (s, s), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, s - 1, s - 1], radius=int(s * 0.26), fill=255)
+    if site == "instagram":  # orange at the bottom left to purple at the top right
+        stops = [(0.0, (254, 196, 74)), (0.35, (247, 84, 61)), (0.65, (214, 41, 118)), (1.0, (120, 60, 214))]
+
+        def at(t):
+            for (t0, c0), (t1, c1) in zip(stops, stops[1:]):
+                if t <= t1:
+                    f = (t - t0) / (t1 - t0)
+                    return tuple(int(a + (b - a) * f) for a, b in zip(c0, c1))
+            return stops[-1][1]
+        n = 64
+        small = Image.new("RGB", (n, n))
+        small.putdata([at((x + (n - 1 - y)) / (2 * (n - 1))) for y in range(n) for x in range(n)])
+        bg = small.resize((s, s), Image.BILINEAR).convert("RGBA")
+    else:
+        bg = Image.new("RGBA", (s, s), (255, 0, 51, 255) if site == "youtube" else (15, 15, 15, 255))
+    tile = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    tile.paste(bg, (0, 0), mask)
+    d = ImageDraw.Draw(tile)
+    white = (255, 255, 255, 255)
+    P = lambda *pts: [(x * s, y * s) for x, y in pts]  # noqa: E731
+    if site == "youtube":  # a play button
+        d.polygon(P((0.38, 0.28), (0.38, 0.72), (0.75, 0.5)), fill=white)
+    elif site == "x":  # an X: one thick and one thin stroke
+        d.polygon(P((0.22, 0.22), (0.38, 0.22), (0.78, 0.78), (0.62, 0.78)), fill=white)
+        d.line(P((0.74, 0.22), (0.26, 0.78)), fill=white, width=max(2, int(s * 0.07)))
+    else:  # a camera: rounded square, lens, flash
+        w = max(2, int(s * 0.075))
+        d.rounded_rectangle([0.2 * s, 0.2 * s, 0.8 * s, 0.8 * s], radius=s * 0.17, outline=white, width=w)
+        r = 0.135
+        d.ellipse([(0.5 - r) * s, (0.5 - r) * s, (0.5 + r) * s, (0.5 + r) * s], outline=white, width=w)
+        r = 0.04
+        d.ellipse([(0.66 - r) * s, (0.34 - r) * s, (0.66 + r) * s, (0.34 + r) * s], fill=white)
+    return tile.resize((px, px), Image.LANCZOS)
+
+
+# Twitter's bird: the "twitter" icon of Font Awesome Free 5 (CC BY 4.0, fontawesome.com), in a 512 x 512 box
+_BIRD = ("M459.37 151.716c.325 4.548.325 9.097.325 13.645 0 138.72-105.583 298.558-298.558 298.558-59.452 0-114.68"
+         "-17.219-161.137-47.106 8.447.974 16.568 1.299 25.34 1.299 49.055 0 94.213-16.568 130.274-44.832-46.132-.975"
+         "-84.792-31.188-98.112-72.772 6.498.974 12.995 1.624 19.818 1.624 9.421 0 18.843-1.3 27.614-3.573-48.081"
+         "-9.747-84.143-51.98-84.143-102.985v-1.299c13.969 7.797 30.214 12.67 47.431 13.319-28.264-18.843-46.781"
+         "-51.005-46.781-87.391 0-19.492 5.197-37.36 14.294-52.954 51.655 63.675 129.3 105.258 216.365 109.807-1.624"
+         "-7.797-2.599-15.918-2.599-24.04 0-57.828 46.782-104.934 104.934-104.934 30.213 0 57.502 12.67 76.67 33.137"
+         " 23.715-4.548 46.456-13.32 66.599-25.34-7.798 24.366-24.366 44.833-46.132 57.827 21.117-2.273 41.584-8.122"
+         " 60.426-16.243-14.292 20.791-32.161 39.308-52.628 54.253z")
+
+
+def _path_points(d, steps=12):
+    """The outline of an SVG path (M, L, H, V, C and Z, absolute or relative) as points; curves as short lines."""
+    import re
+
+    toks = re.findall(r"[A-Za-z]|-?(?:\d+\.?\d*|\.\d+)", d)
+    pts, i, cmd, x, y = [], 0, "M", 0.0, 0.0
+
+    def num():
+        nonlocal i
+        i += 1
+        return float(toks[i - 1])
+
+    while i < len(toks):
+        if toks[i].isalpha():
+            cmd = toks[i]
+            i += 1
+            if cmd in "zZ":
+                continue
+        rel, c = cmd.islower(), cmd.lower()
+        if c in "ml":
+            nx, ny = num(), num()
+            x, y = (x + nx, y + ny) if rel else (nx, ny)
+            pts.append((x, y))
+        elif c == "h":
+            v = num()
+            x = x + v if rel else v
+            pts.append((x, y))
+        elif c == "v":
+            v = num()
+            y = y + v if rel else v
+            pts.append((x, y))
+        elif c == "c":
+            a = [num() for _ in range(6)]
+            if rel:
+                a = [v + (x if k % 2 == 0 else y) for k, v in enumerate(a)]
+            for t in (j / steps for j in range(1, steps + 1)):
+                m = 1 - t
+                pts.append((m ** 3 * x + 3 * m * m * t * a[0] + 3 * m * t * t * a[2] + t ** 3 * a[4],
+                            m ** 3 * y + 3 * m * m * t * a[1] + 3 * m * t * t * a[3] + t ** 3 * a[5]))
+            x, y = a[4], a[5]
+        else:
+            raise ValueError(f"path command {cmd} isn't supported")
+    return pts
+
+
+def _bird_badge(px):
+    """Twitter's white bird on its blue."""
+    s = px * 4
+    tile = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(tile)
+    d.rounded_rectangle([0, 0, s - 1, s - 1], radius=int(s * 0.26), fill=(29, 155, 240, 255))
+    pad, size = 0.17 * s, 0.66 * s
+    d.polygon([(pad + x / 512 * size, pad + y / 512 * size + 0.01 * s) for x, y in _path_points(_BIRD)],
+              fill=(255, 255, 255, 255))
+    return tile.resize((px, px), Image.LANCZOS)
+
+
 def arrows_leave_selection(root):
     """In text boxes, Left / Right with text selected go to the start / end of the selection, as in other Windows
     apps. Tk on its own moves one character from wherever the cursor is."""

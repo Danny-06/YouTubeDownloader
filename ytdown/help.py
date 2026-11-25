@@ -13,6 +13,19 @@ GUIDE = [
         "Paste a YouTube link in the box at the top and press Add (or Enter). A video, a playlist, a channel, or "
         "several links at once all work. Paste adds whatever is on the clipboard.",
         "Each video gets a card in the queue. Change what you like on the card, then press Download all.",
+        "The small tile at the top left of a card's picture shows where the video is from: YouTube, X or "
+        "Instagram. View > Twitter bird for X posts shows the blue bird instead of the X.",
+    ]),
+    ("X and Instagram", [
+        "Paste the link of a post (x.com/…/status/…, twitter.com, instagram.com/p/… or /reel/…). A post with "
+        "several videos gets a card for each. Photos aren't downloaded, only videos.",
+        "Posts have no title, so the name is the account's name and the first words of the text.",
+        "Their cards have no Chapters or Subtitles buttons: these sites have neither. Cut, the formats, audio only "
+        "and the thumbnail work as for YouTube.",
+        "Instagram shows most posts, and X some, only to people who are signed in. In File > Sign-ins for X and "
+        "Instagram, choose the browser you're signed in with (Firefox works best: Chrome and Edge lock their "
+        "sign-ins), or a cookies.txt file. They're never used for YouTube. Cards that couldn't load try again "
+        "when you change it.",
     ]),
     ("Each video's settings", [
         "Name: type the file name. Problems are shown under it while you type (characters Windows doesn't "

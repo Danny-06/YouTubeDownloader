@@ -21,7 +21,7 @@ from PIL import Image, ImageDraw, ImageTk
 from . import engine as E
 from . import theme as T
 from .subtitles import subtitles_toggle
-from .widgets import PopupMenu, draw_icon, place_cursor
+from .widgets import PopupMenu, draw_icon, place_cursor, site_badge
 
 THUMB = (128, 72)
 NAME_MIN = 150  # narrowest name field before the card's buttons show just their icons
@@ -70,7 +70,9 @@ class Item:
             return self.settings.thumb
         if self.info is not None and self.info.thumb_url:
             return self.info.thumb_url
-        return f"https://i.ytimg.com/vi/{self.video_id}/mqdefault.jpg" if self.video_id else None
+        if self.video_id and E.site_of(self.url) == "youtube":
+            return f"https://i.ytimg.com/vi/{self.video_id}/mqdefault.jpg"
+        return None
 
     def base_meta(self):
         if self.status in ("unavailable", "blocked"):
@@ -116,7 +118,8 @@ def controls_for(it):
         return []
     ok = info is not None and it.status in EDITABLE
     audio = s.mode == "Audio only"
-    out = [("mode", 124, E.MODES, s.mode, ok, "")]
+    modes = [m for m in E.MODES if m != E.CHAPTERS_ONLY] if E.site_of(it.url) in E.SOCIAL else E.MODES
+    out = [("mode", 124, modes, s.mode, ok, "")]
     if s.mode == E.CHAPTERS_ONLY:
         out.append(("chformat", 210, E.CHAPTER_FORMATS, s.chapters_format, ok, ""))
         return out
@@ -413,6 +416,14 @@ class VirtualQueue(tk.Frame):
             photo = self._icon_photos[key] = ImageTk.PhotoImage(draw_icon(name, px, color), master=self.canvas)
         return photo
 
+    def _site_photo(self, site):
+        bird = site == "x" and self.app.x_bird.get()  # View > Twitter bird for X posts
+        key = ("site", site, self.px(20), bird)
+        if key not in self._icon_photos:
+            img = site_badge(site, self.px(20), bird)
+            self._icon_photos[key] = ImageTk.PhotoImage(img, master=self.canvas) if img else None
+        return self._icon_photos[key]
+
     def _mode_badge(self, mode):
         """What the download will contain."""
         return self._badge(MODE_ICONS.get(mode, ()))
@@ -500,7 +511,7 @@ class VirtualQueue(tk.Frame):
         rows = [{"label": "Choose custom thumbnail…",
                  "command": lambda: self.after(10, lambda: self.app.choose_thumb(it))}]
         if it.settings.thumb:
-            rows.append({"label": "Use YouTube's thumbnail", "command": lambda: self.app.set_thumb(it, "")})
+            rows.append({"label": f"Use {E.SITE_NAMES.get(E.site_of(it.url), 'the video')}'s thumbnail", "command": lambda: self.app.set_thumb(it, "")})
         return rows
 
     def copy_text(self, what, text):
@@ -521,6 +532,9 @@ class VirtualQueue(tk.Frame):
         if it.settings is not None and it.status != "unavailable":
             c.create_image(tx + p(5), ty + th - p(5), image=self._mode_badge(it.settings.mode), anchor="sw",
                            tags="draw")
+        site = self._site_photo(E.site_of(it.url))
+        if site is not None:  # where it comes from
+            c.create_image(tx + p(5), ty + p(5), image=site, anchor="nw", tags="draw")
         if it.settings is not None and it.info is not None and it.status in EDITABLE:
             self._hit((tx, ty, tx + tw, ty + th), it, "thumb")
             if self._is_hover(it, "thumb"):
@@ -584,7 +598,7 @@ class VirtualQueue(tk.Frame):
         # (state, action, icon, narrowest width): chapters next to Cut, subtitles left of it; coloured when on
         toggles = [(state, action, ic, least) for state, action, ic, least in (
             (chapters_toggle(it), "chapters", "list", 122), (subtitles_toggle(it, editable), "subs", "subtitles", 96))
-            if state is not None]
+            if state is not None and E.site_of(it.url) not in E.SOCIAL]  # (posts have neither)
         widths = [max(p(least), self.f_text.measure(state[0]) + p(15 + 6 + 24)) for state, _, _, least in toggles]
         compact = right - left - cut_w - sum(widths) - p(6) * len(toggles) - p(70) < p(NAME_MIN)
         cx = self._button(right, fy, cut_w, fh, cut_label, it, "cut", "accent" if it.cut else "secondary",

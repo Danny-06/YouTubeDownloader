@@ -21,6 +21,7 @@ from . import selfrepair
 from . import ytdlp_loader
 from .version import VERSION
 from . import theme as T
+from .logins import LoginsDialog, describe as describe_logins
 from .playlist import PlaylistDialog
 from .subtitles import SubtitlesDialog, defaults_subtitles_label, subtitle_files
 from .queue_store import PENDING, STOPPED, QueueStore
@@ -80,6 +81,12 @@ def save_settings(data):
 def default_download_dir():
     d = os.path.join(os.path.expanduser("~"), "Downloads")
     return d if os.path.isdir(d) else os.path.expanduser("~")
+
+
+def fit_site(it):
+    """X and Instagram videos have no chapters: Chapters only (from the defaults) becomes Video + audio."""
+    if E.site_of(it.url) in E.SOCIAL and it.settings.mode == E.CHAPTERS_ONLY:
+        it.settings.mode = "Video + audio"
 
 
 def pick_quality(default, heights):
@@ -163,7 +170,10 @@ class App:
         self.outdir = s.get("outdir") if s.get("outdir") and os.path.isdir(s.get("outdir")) else default_download_dir()
         self.dark = tk.BooleanVar(value=s.get("dark", True))
         self.log_open = tk.BooleanVar(value=s.get("log_open", True))
+        self.x_bird = tk.BooleanVar(value=bool(s.get("x_bird", False)))  # Twitter's bird on X cards instead of the X
         self.preview_volume = float(s.get("preview_volume", 80))
+        lg = s.get("logins") or {}
+        E.logins.update(browser=lg.get("browser") or "", file=lg.get("file") or "")
         self.preview_loop = bool(s.get("preview_loop", False))
         ctk.set_appearance_mode("dark" if self.dark.get() else "light")
         # CustomTkinter hides and shows the whole window to recolour its title bar: it flickers. apply_theme does it.
@@ -245,6 +255,8 @@ class App:
                 continue  # removed before its turn
             try:
                 info = E.fetch_video(it.url)
+            except E.MultiVideo as multi:
+                self.call_soon(self._split_post, it, multi)
             except Exception as ex:
                 block = E.block_reason(ex)
                 self.call_soon(self._info_failed, it, E.clean_error(ex), block)
@@ -310,6 +322,8 @@ class App:
             {"label": "Download all", "command": self.download_all, "accel": "Ctrl+Enter", "enabled": lambda: not busy()},
             {"label": "Cancel downloads", "command": self.cancel_all, "enabled": busy},
             None,
+            {"label": "Sign-ins for X and Instagram…", "command": self.choose_logins},
+            None,
             {"label": "Choose save folder…", "command": self.choose_folder},
             {"label": "Open save folder", "command": self.open_folder},
             None,
@@ -325,6 +339,8 @@ class App:
         self.menubar.add("View", [
             {"label": "Dark mode", "checked": self.dark, "command": self.apply_theme, "accel": "Ctrl+D"},
             {"label": "Activity log", "checked": self.log_open, "command": self.apply_log_visibility},
+            {"label": "Twitter bird for X posts", "checked": self.x_bird,
+             "command": lambda: (self.queue.schedule(), self.save())},
         ])
         self.menubar.add("Help", [
             {"label": "How to use", "command": self.show_guide, "accel": "F1"},
@@ -367,7 +383,7 @@ class App:
             pass
         ctk.CTkLabel(header, text=APP_NAME, font=T.font(22, "bold"), text_color=T.TEXT, anchor="w").grid(
             row=0, column=1, sticky="w")
-        ctk.CTkLabel(header, text="Paste links, tune each video, download." if not self.private else
+        ctk.CTkLabel(header, text="Videos from YouTube, X and Instagram: paste links, tune each video, download." if not self.private else
                      "Private window: its videos and settings are not kept after it's closed.", font=T.font(13),
                      text_color=T.MUTED, anchor="w").grid(row=1, column=1, sticky="w")
         if self.private:
@@ -386,7 +402,8 @@ class App:
         add.columnconfigure(0, weight=1)
         self.link_entry = ctk.CTkEntry(add, height=42, corner_radius=10, border_width=0,
                                        fg_color=T.FIELD, text_color=T.TEXT, font=T.font(14),
-                                       placeholder_text="Paste a YouTube link — a video, a playlist or a channel")
+                                       placeholder_text="Paste a link: YouTube (a video, a playlist or a channel), X "
+                                                        "or Instagram")
         self.link_entry.grid(row=0, column=0, sticky="ew", padx=(12, 8), pady=12)
         click_anywhere(self.link_entry)
         self.link_entry.bind("<Return>", lambda e: self.add_from_entry())
@@ -673,6 +690,7 @@ class App:
             self.log("warn", "That doesn't look like a link", ellipsize(text.strip(), 60))
             return
         for url in urls:
+            url = E.social_url(url)
             kind = E.classify_link(url)
             if kind == "playlist":
                 self.read_playlist(url)
@@ -693,6 +711,7 @@ class App:
         """info: what's already known about it (then nothing is asked until it's downloaded or cut)."""
         it = Item(url, title, channel, duration, video_id)
         it.settings = self.defaults.copy()
+        fit_site(it)
         if info is not None:
             it.info, it.status = info, "ready"
             it.settings.quality = pick_quality(self.defaults.quality, info.heights)
@@ -705,6 +724,26 @@ class App:
             self.refresh_queue_header()
             self.schedule_names()
         return it
+
+    def _split_post(self, it, multi):
+        """An X / Instagram post with several videos: a card for each, where the post's card was."""
+        if it not in self.items or it.status != "fetching":
+            return
+        news = []
+        for url, raw in zip(multi.urls, multi.infos):
+            info = E.video_info(raw, url)
+            n = Item(url, info.title, info.channel, info.duration, info.video_id)
+            n.settings = it.settings.copy()
+            n.info, n.status = info, "ready"
+            n.settings.quality = pick_quality(self.defaults.quality, info.heights)
+            news.append(n)
+        with self.lock:
+            k = self.items.index(it)
+            self.items[k:k + 1] = news
+        self.log("info", f"The post has {len(news)} videos: a card for each", ellipsize(news[0].title, 60))
+        self.queue.layout()
+        self.refresh_queue_header()
+        self.schedule_names()
 
     def _info_known(self, it, info):
         """A playlist video was read, for its download or cut."""
@@ -860,6 +899,17 @@ class App:
         self.update_item(it, "ready", 0.0, "")
         self.refresh_queue_header()
 
+    def choose_logins(self):
+        got = LoginsDialog.ask(self.root, E.logins)
+        if got is None or got == E.logins:
+            return
+        E.logins.update(got)
+        self.save()
+        again = [it for it in self.items if E.site_of(it.url) in E.SOCIAL and it.status in ("unavailable", "blocked")]
+        self.log("info", "Sign-ins for X and Instagram", describe_logins(E.logins) +
+                 (f"; loading {len(again)} video{'s' if len(again) != 1 else ''} again" if again else ""))
+        self._reload(again)
+
     def retry_failed(self):
         for it in self.items:
             if it.status in ("failed", "cancelled"):
@@ -976,6 +1026,7 @@ class App:
             s.subs_prefs, s.subs_langs = list(d.subs_prefs), None
             s.subs_embed, s.subs_file, s.subs_format = d.subs_embed, d.subs_file, d.subs_format
             s.quality = pick_quality(d.quality, it.info.heights) if it.info else d.quality
+            fit_site(it)
             if it.card and it.info:
                 it.card.refresh_controls()
             n += 1
@@ -1478,6 +1529,7 @@ class App:
         where = os.path.dirname(os.path.dirname(yt_dlp.__file__))
         source = "the yt-dlp file next to the app" if os.path.isfile(where) else where
         ChoiceDialog.ask(self.root, f"{APP_NAME} v{VERSION}",
+                         "Downloads videos from YouTube, X (Twitter) and Instagram.\n\n"
                          f"yt-dlp {yt_dlp.version.__version__}  ({source})\n"
                          f"ffmpeg: {'built in' if E.find_ffmpeg() else 'not found'}\n"
                          f"deno: {'found' if E.find_deno() else 'not installed (optional)'}\n\n"
@@ -1550,8 +1602,10 @@ class App:
         save_settings({
             "defaults": {k: v for k, v in self.defaults.__dict__.items() if k != "audio_lang"},
             "outdir": self.outdir,
+            "logins": dict(E.logins),
             "dark": self.dark.get(),
             "log_open": self.log_open.get(),
+            "x_bird": self.x_bird.get(),
             "log_height": getattr(self, "log_height", 118),
             "preview_volume": getattr(self, "preview_volume", 80),
             "preview_loop": getattr(self, "preview_loop", False),

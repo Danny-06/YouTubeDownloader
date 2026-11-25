@@ -359,7 +359,7 @@ def fetch_source(url):
     def https(f):
         return f.get("protocol") in ("https", "http") and f.get("url")
 
-    videos = [f for f in formats if https(f) and f.get("vcodec") not in (None, "none") and f.get("height")]
+    videos = [f for f in formats if https(f) and f.get("vcodec") != "none" and f.get("height")]  # (X: codec unknown)
     # Low resolution is plenty for a preview and keeps seeking fast; prefer H.264 (cheap to decode).
     def vkey(f):
         h = f.get("height") or 0
@@ -368,10 +368,14 @@ def fetch_source(url):
     audios = [f for f in formats if https(f) and f.get("acodec") not in (None, "none")
               and f.get("vcodec") in (None, "none")]
     audio = min(audios, key=lambda f: f.get("abr") or f.get("tbr") or 999) if audios else None
-    if audio is None and video is not None and video.get("acodec") not in (None, "none"):
-        audio = video
+    if audio is None and video is not None and video.get("acodec") != "none":
+        audio = video  # (X doesn't say what its single-file videos hold: they have sound)
     if video is None:
         raise RuntimeError("No preview stream is available for this video.")
+    if not duration:  # Instagram doesn't tell: ask the stream
+        duration = probe_duration(video["url"], video.get("http_headers") or headers)
+        if not duration:
+            raise RuntimeError("Couldn't find out how long this video is.")
     fps = video.get("fps") or 30
     sb = None
     boards = [f for f in formats if (f.get("format_id") or "").startswith("sb") and f.get("fragments")]
@@ -387,6 +391,20 @@ def fetch_source(url):
     src.page = url
     src.available_at = max([f.get("available_at") or 0 for f in (video, audio) if f] or [0])
     return src
+
+
+def probe_duration(url, headers=None):
+    """The length of a stream in seconds (ffmpeg reads its header), or 0."""
+    args = [_ffmpeg(), "-hide_banner", "-nostdin"]
+    if headers:
+        args += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())]
+    try:
+        proc = subprocess.run(args + ["-i", url], capture_output=True, text=True, errors="replace",
+                              creationflags=NO_WINDOW, timeout=30)
+    except subprocess.TimeoutExpired:
+        return 0
+    m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", proc.stderr)
+    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else 0
 
 
 def local_source(path):

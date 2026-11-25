@@ -129,6 +129,11 @@ def base_options():
 def clean_error(err):
     """Turn yt-dlp's 'ERROR: [youtube] abc: Video unavailable. ...' into something readable."""
     msg = str(err)
+    social = _social_error(msg)
+    if social:
+        return social
+    if re.search(r"unable to obtain file audio codec", msg, re.I):
+        return "This video has no sound, so there's no audio to save."
     msg = re.sub(r"^(ERROR:\s*)?(\[[^\]]+\]\s*)?([\w-]{6,}:\s*)?", "", msg.strip())
     msg = msg.replace("\n", " ").strip()
     # Drop yt-dlp's command-line advice (cookies, wiki links…): it doesn't apply in this app.
@@ -136,10 +141,57 @@ def clean_error(err):
     return msg or "Unknown error"
 
 
+LOGIN_HINT = "Sign in with File > Sign-ins for X and Instagram."
+
+
+def _error_site(msg):
+    m = re.search(r"\[(twitter|instagram)[^\]]*\]", msg, re.I)
+    return {"twitter": "X", "instagram": "Instagram"}[m.group(1).lower()] if m else ""
+
+
+def _social_error(msg):
+    """X / Instagram errors and reading the browser's logins, in plain words ("" for anything else)."""
+    if re.search(r"could not copy .{0,40}cookie database", msg, re.I):
+        return "The browser's sign-ins can't be read while it's open. Close the browser, then Retry."
+    if re.search(r"failed to decrypt|app.bound|DPAPI", msg, re.I):
+        return ("This browser keeps its sign-ins locked (Chrome and Edge do). Choose Firefox, or a cookies.txt "
+                "file, in File > Sign-ins for X and Instagram.")
+    if re.search(r"could not find .{0,40}cookies database|could not find .{0,20}browser", msg, re.I):
+        return ("That browser isn't installed (or has no profile): choose another in File > Sign-ins for X and "
+                "Instagram.")
+    if re.search(r"does not look like a Netscape format cookies file", msg, re.I):
+        return ("That file isn't a cookies.txt file (the Netscape format browser extensions export): choose another "
+                "in File > Sign-ins for X and Instagram.")
+    if re.search(r"cookies?.{0,30}(?:does not exist|not found|No such file)", msg, re.I):
+        return "The cookies.txt file isn't there anymore: choose it again in File > Sign-ins for X and Instagram."
+    site = _error_site(msg)
+    if not site:
+        return ""
+    if re.search(r"no video could be found|no video formats found|There's no video in this|Video #\d+ is unavailable",
+                 msg, re.I):
+        return "This post has no video."
+    if re.search(r"log ?in|login|authenticat|cookies|empty media response|NSFW|age.restricted|protected", msg,
+                 re.I):
+        signed_in = bool(logins.get("browser") or logins.get("file"))
+        return (f"{site} only shows this when signed in, and the sign-in didn't work: open the post in the browser "
+                f"to check you're signed in there." if signed_in else
+                f"{site} only shows this when signed in (or the post is gone). {LOGIN_HINT}")
+    if re.search(r"Requested tweet is unavailable|tweet.{0,20}(?:deleted|unavailable|suspended)|"
+                 r"Post.{0,20}(?:not found|unavailable)|HTTP Error 404", msg, re.I):
+        return "This post isn't there anymore (deleted, or the account is private or suspended)."
+    return ""
+
+
 def block_reason(err):
     """Why YouTube refuses this computer for now, in a few words; "" when the error is about the video itself
     (such as "Sign in to confirm your age")."""
     msg = str(err)
+    site = _error_site(msg)
+    if site:
+        if re.search(r"HTTP Error 429|too many requests", msg, re.I):  # ("rate-limit reached or login required":
+            # Instagram says that for posts that need a login too)
+            return f"{site} is limiting requests for now"
+        return ""
     if re.search(r"confirm\s+you\W?(?:re| are)\s+not\s+a\s+bot", msg, re.I):
         return "YouTube wants to confirm you're not a bot"
     if re.search(r"try again later|rate-limited by YouTube|HTTP Error 429", msg, re.I):
@@ -182,9 +234,11 @@ def classify_link(url):
         return "other"
     host = (u.hostname or "").lower()
     qs = urllib.parse.parse_qs(u.query)
+    if site_of(url) in SOCIAL:
+        return post_kind(url)
     if host.endswith("youtu.be"):
         return "video_in_playlist" if "list" in qs else "video"
-    if "youtube.com" in host:
+    if site_of(url) == "youtube":
         if u.path.startswith("/playlist"):
             return "playlist"
         if u.path.startswith(("/watch", "/shorts/", "/live/")) or "v" in qs:
@@ -210,6 +264,122 @@ def video_url(url):
     if "v" in qs:
         return f"https://www.youtube.com/watch?v={qs['v'][0]}"
     return url
+
+
+# ---- sites -------------------------------------------------------------------
+SITE_NAMES = {"youtube": "YouTube", "x": "X", "instagram": "Instagram"}
+SOCIAL = ("x", "instagram")  # posts: one or more videos, no title; logins may be needed
+# share links of sites that show the post with a better preview in chats: the post itself is on X / Instagram
+_MIRRORS = {"x.com": ("vxtwitter.com", "fxtwitter.com", "fixupx.com", "fixvx.com", "twittpr.com", "mobile.twitter.com",
+                      "twitter.com", "mobile.x.com"),
+            "www.instagram.com": ("instagram.com", "ddinstagram.com", "kkinstagram.com", "m.instagram.com")}
+
+
+def _host(url):
+    try:
+        host = (urllib.parse.urlparse(url.strip()).hostname or "").lower()
+    except ValueError:
+        return ""
+    return host[4:] if host.startswith("www.") else host
+
+
+def site_of(url):
+    """'youtube', 'x', 'instagram', or '' for any other site (yt-dlp may still know it)."""
+    host = _host(url)
+    if host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com"):
+        return "youtube"
+    if host in ("x.com", "twitter.com") or host.endswith((".x.com", ".twitter.com")) or host in _MIRRORS["x.com"]:
+        return "x"
+    if host == "instagram.com" or host.endswith(".instagram.com") or host in _MIRRORS["www.instagram.com"]:
+        return "instagram"
+    return ""
+
+
+def social_url(url):
+    """An X or Instagram post's own link: mirrors and mobile hosts to the site itself, without tracking parts
+    (?s=20&t=…, ?igsh=…), so the same post pasted twice is the same link."""
+    site = site_of(url)
+    if site not in SOCIAL:
+        return url
+    u = urllib.parse.urlparse(url.strip())
+    host = "x.com" if site == "x" else "www.instagram.com"
+    path = u.path
+    if site == "x":
+        m = re.match(r"(/[^/]+/status/\d+|/i/(?:web/)?status/\d+)(/video/\d+)?", path)
+        path = (m.group(1) + (m.group(2) or "")) if m else path
+    else:
+        m = re.match(r"(?:/[\w.]+)?/(p|reels?|tv)/([\w-]+)", path)
+        path = f"/{'reel' if m.group(1) == 'reels' else m.group(1)}/{m.group(2)}/" if m else path
+    return urllib.parse.urlunparse(("https", host, path, "", "", u.fragment))
+
+
+def post_kind(url):
+    """For X / Instagram: 'video' (a post), 'other' (a profile, a story… : let yt-dlp try)."""
+    site, path = site_of(url), urllib.parse.urlparse(url).path
+    if site == "x" and re.search(r"/status/\d+", path):
+        return "video"
+    if site == "instagram" and re.search(r"/(?:p|reels?|tv)/[\w-]+", path):
+        return "video"
+    return "other"
+
+
+# A post with several videos becomes one card per video: the post's link + "#video-2" (its 2nd video). yt-dlp gets
+# the post and playlist_items; browsers ignore the part after #, so the link still opens the post.
+PART = "#video-"
+
+
+def split_part(url):
+    """(post link, which video 1…) or (url, None)."""
+    m = re.search(re.escape(PART) + r"(\d+)$", url or "")
+    return (url[:m.start()], int(m.group(1))) if m else (url, None)
+
+
+def part_url(url, n):
+    return f"{split_part(url)[0]}{PART}{n}"
+
+
+class MultiVideo(Exception):
+    """The post has several videos: urls (one per video, each read already) and their infos."""
+
+    def __init__(self, urls, infos):
+        super().__init__(f"This post has {len(urls)} videos.")
+        self.urls, self.infos = urls, infos
+
+
+# Signing in, for X and Instagram only (YouTube is never sent the logins): the browser's own (yt-dlp reads its
+# cookies), or a cookies.txt file. Set by the app from its settings.
+BROWSERS = ["Firefox", "Chrome", "Edge", "Brave", "Opera", "Vivaldi", "Chromium"]
+logins = {"browser": "", "file": ""}
+
+
+def login_options(url):
+    if site_of(url) not in SOCIAL:
+        return {}
+    if logins.get("file"):
+        if not os.path.isfile(logins["file"]):  # (yt-dlp would go on without it, and say a login is needed)
+            raise RuntimeError("The cookies.txt file isn't there anymore: choose it again in File > Sign-ins for X "
+                               "and Instagram.")
+        return {"cookiefile": logins["file"]}
+    if logins.get("browser"):
+        return {"cookiesfrombrowser": (logins["browser"].lower(),)}
+    return {}
+
+
+def social_title(raw, n=None, count=None):
+    """Posts have no title: 'Name - the first words of the text'; '(2 of 3)' for one video of several."""
+    name = raw.get("uploader") or raw.get("channel") or raw.get("uploader_id") or ""
+    text = raw.get("description") or ""
+    text = re.sub(r"https?://t\.co/\S+", "", text)  # X's own short links at the end
+    line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    line = re.sub(r"\s+", " ", line)
+    if len(line) > 90:
+        line = line[:90].rsplit(" ", 1)[0].rstrip(" ,.;:-") + "…"
+    title = " - ".join(x for x in (name, line) if x) or raw.get("title") or raw.get("id") or "Video"
+    if n and count and count > 1:
+        title += f" ({n} of {count})"
+    elif n:  # (read on its own: how many the post has isn't known)
+        title += f" (video {n})"
+    return title
 
 
 # ---- info -------------------------------------------------------------------
@@ -334,6 +504,13 @@ _next_read = 0.0
 
 
 def _read_key(url):
+    base, part = split_part(url)
+    site = site_of(base)
+    if site in SOCIAL:
+        path = urllib.parse.urlparse(base).path
+        m = re.search(r"/status/(\d+)" if site == "x" else r"/(?:p|reels?|tv)/([\w-]+)", path)
+        if m:
+            return f"{site}:{m.group(1)}" + (f"#{part}" if part else "")
     u = urllib.parse.urlparse(url)
     host = (u.hostname or "").lower()
     if host.endswith("youtu.be"):
@@ -373,24 +550,62 @@ def read_raw(url, cancelled=None):
             if cancelled and cancelled():
                 raise DownloadCancelled("Cancelled")
             time.sleep(0.1)
+        base, part = split_part(url)
+        social = site_of(base) in SOCIAL
+        opts = dict(base_options(), skip_download=True, noplaylist=True, **login_options(base))
+        if part:
+            opts.update(noplaylist=False, playlist_items=str(part))
         try:
-            with yt_dlp.YoutubeDL(dict(base_options(), skip_download=True, noplaylist=True)) as ydl:
-                info = ydl.extract_info(url, download=False)
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(base, download=False)
                 if info.get("_type") == "playlist":
-                    raise RuntimeError("This link is a playlist, not a single video.")
-                raw = ydl.sanitize_info(info, True)  # what yt-dlp itself keeps for --load-info-json
+                    entries = [e for e in info.get("entries") or [] if e]
+                    if not social:
+                        raise RuntimeError("This link is a playlist, not a single video.")
+                    if part:
+                        if not entries:
+                            raise RuntimeError(f"The post has no video {part} anymore.")
+                        info = entries[0]
+                    elif len(entries) == 1:
+                        info = entries[0]
+                    elif not entries:
+                        raise RuntimeError("This post has no video.")
+                    else:  # each video is kept as read, and the app makes a card for each
+                        raws = [_tidy(ydl.sanitize_info(e, True), base, k, len(entries))
+                                for k, e in enumerate(entries, 1)]
+                        urls = [part_url(base, k) for k in range(1, len(raws) + 1)]
+                        for link, r in zip(urls, raws):
+                            _keep(link, r)
+                        raise MultiVideo(urls, raws)
+                raw = _tidy(ydl.sanitize_info(info, True), base, part, None)  # what yt-dlp keeps for --load-info-json
         finally:
             _next_read = time.monotonic() + random.uniform(*READ_GAP)
+    if social:  # (the page's own link is the post's: it would stand for every video of it)
+        _keep(url, raw)
+    else:
+        _keep(url, raw, raw.get("webpage_url"))  # the download uses the page's own link
+    return raw
+
+
+def _tidy(raw, url, part, count):
     for k in ("automatic_captions", "heatmap"):  # big and not used (automatic captions: ~150 auto-translations)
         raw.pop(k, None)
     (raw.get("subtitles") or {}).pop("live_chat", None)  # a chat replay, not subtitles
-    if raw.get("live_status") not in ("is_live", "is_upcoming"):
-        with _reads_lock:
-            for link in (url, raw.get("webpage_url") or url):  # the download uses the page's own link
-                _reads[_read_key(link)] = (time.time(), raw)
-            while len(_reads) > READ_MAX:
-                _reads.popitem(last=False)
+    if site_of(url) in SOCIAL:
+        count = count or raw.get("n_entries") or raw.get("playlist_count")
+        raw["title"] = social_title(raw, part, count if part else None)
+        raw["webpage_url"] = part_url(url, part) if part else url
     return raw
+
+
+def _keep(url, raw, *more):
+    if raw.get("live_status") in ("is_live", "is_upcoming"):
+        return
+    with _reads_lock:
+        for link in (url, *[m for m in more if m]):
+            _reads[_read_key(link)] = (time.time(), raw)
+        while len(_reads) > READ_MAX:
+            _reads.popitem(last=False)
 
 
 def fetch_video(url, cancelled=None):
@@ -410,7 +625,8 @@ def video_info(info, url):
         duration=info.get("duration") or 0,
         heights=heights,
         audio_tracks=_audio_tracks(formats),
-        thumb_url=f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg" if vid else info.get("thumbnail"),
+        thumb_url=(f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg" if vid and site_of(url) in ("youtube", "")
+                   and info.get("extractor_key") == "Youtube" else info.get("thumbnail")),
         chapters=len(info.get("chapters") or []),
         subtitles=subtitle_languages(info),
     )
