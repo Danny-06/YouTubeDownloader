@@ -22,13 +22,14 @@ from . import ytdlp_loader
 from .version import VERSION
 from . import theme as T
 from .playlist import PlaylistDialog
+from .subtitles import SubtitlesDialog, defaults_subtitles_label, subtitle_files
 from .queue_store import PENDING, STOPPED, QueueStore
 from .queue_view import EDITABLE, Item, VirtualQueue, can_embed_chapters, chapters_menu, ellipsize
 from .widgets import (ChoiceDialog, Dropdown, MenuBar, PopupMenu, ThumbLoader, arrows_leave_selection, button, center_on, dark_titlebar, frozen, grab_free_while_minimized, keep_on_screen,
-                      center_screen, click_anywhere, icon, prepare_dialog, set_window_icon, show_dialog)
+                      center_screen, click_anywhere, icon, prepare_dialog, req_height, set_window_icon, show_dialog)
 
 APP_NAME = "YouTube Downloader"
-MIN_SIZE = (980, 740)  # it opens at this size; the defaults panel needs it in audio mode
+MIN_SIZE = (980, 776)  # it opens at this size; the defaults panel needs it in audio mode
 def defaults_chapters_label(s):
     """The defaults panel's Chapters button, spelled out (it has room the card's button doesn't)."""
     inside = s.chapters and can_embed_chapters(s)
@@ -134,7 +135,7 @@ class NameDialog(ctk.CTkToplevel):
         self.protocol("WM_DELETE_WINDOW", lambda: self._pick(None))
         self.bind("<Escape>", lambda e: self._pick(None))
         self.update_idletasks()
-        center_on(self, parent, width, self.winfo_reqheight())
+        center_on(self, parent, width, req_height(self))
         show_dialog(self)
 
     def _pick(self, value):
@@ -517,6 +518,9 @@ class App:
         self.chapters_btn = button(checks, "", self._defaults_chapters_menu, kind="secondary", height=28,
                                    image=icon("list", 15, T.TEXT), compound="left", anchor="w")
         self.chapters_btn.pack(fill="x", pady=(6, 0))
+        self.subs_btn = button(checks, "", self._defaults_subtitles, kind="secondary", height=28,
+                               image=icon("subtitles", 15, T.TEXT), compound="left", anchor="w")
+        self.subs_btn.pack(fill="x", pady=(6, 0))
         button(side, "Apply to all in queue", self.apply_defaults_to_all, kind="secondary", height=32).grid(
             row=15, column=0, sticky="ew", pady=(2, 0), **pad)
 
@@ -880,6 +884,23 @@ class App:
                          flip_y=b.winfo_rooty() - 4)
         menu._defaults_chapters = True
 
+    def _defaults_subtitles(self):
+        PopupMenu.close_current()
+        if SubtitlesDialog.ask(self.root, self.defaults, None, "Defaults for new videos"):
+            self.refresh_default_fields()
+            self.save()
+
+    def open_subtitles(self, it):
+        if it.settings is None or it.info is None or it.status not in EDITABLE:
+            return
+        PopupMenu.close_current()
+        heading = ellipsize(it.info.title or it.title or it.url, 70)
+        if it.info.subtitles is None:
+            heading += "\nIts languages are read when it's downloaded: tick the ones to take if it has them."
+        if SubtitlesDialog.ask(self.root, it.settings, it.info.subtitles, heading):
+            self.queue.refresh(it)
+            self.schedule_names()  # its subtitle files may take a name in the folder
+
     def refresh_default_fields(self):
         audio = self.defaults.mode == "Audio only"
         chapters = self.defaults.mode == E.CHAPTERS_ONLY
@@ -893,6 +914,7 @@ class App:
                                      "\n\nNothing is downloaded. With a cut: the chapters in it, timed from its start.")
         self.checks.grid_remove() if chapters else self.checks.grid()
         self.chapters_btn.configure(text=defaults_chapters_label(self.defaults))
+        self.subs_btn.configure(text=defaults_subtitles_label(self.defaults))
         self.format_help.configure(text=E.VIDEO_FORMAT_HELP.get(self.defaults.video_format, ""))
         self.d_aquality.set_state("disabled" if self.defaults.audio_format in E.LOSSLESS else "normal")
         self.d_cover.set_state("disabled" if self.defaults.audio_format in E.NO_COVER_FORMATS else "normal")
@@ -906,6 +928,8 @@ class App:
             s.mode, s.video_format, s.audio_format, s.audio_quality, s.tags, s.cover, s.chapters = (
                 d.mode, d.video_format, d.audio_format, d.audio_quality, d.tags, d.cover, d.chapters)
             s.chapters_format, s.chapters_file = d.chapters_format, d.chapters_file
+            s.subs_prefs, s.subs_langs = list(d.subs_prefs), None
+            s.subs_embed, s.subs_file, s.subs_format = d.subs_embed, d.subs_file, d.subs_format
             s.quality = pick_quality(d.quality, it.info.heights) if it.info else d.quality
             if it.card and it.info:
                 it.card.refresh_controls()
@@ -964,7 +988,8 @@ class App:
             self.root.after_cancel(self._names_job)
             self._names_job = None
         live = [it for it in self.items if it.status not in ("unavailable", "done")]
-        plans = N.plan([(id(it), it.filename, it.title, E.final_ext(it.settings)) for it in live], self.outdir)
+        plans = N.plan([(id(it), it.filename, it.title, E.final_ext(it.settings), subtitle_files(it)) for it in live],
+                       self.outdir)
         for it in self.items:
             p = plans.get(id(it))
             it.name_problems = p.problems if p else []
@@ -1159,7 +1184,7 @@ class App:
                      "VideoRemuxer": "Changing container…", "EmbedThumbnail": "Adding cover art…",
                      "Metadata": "Writing tags…", "SourceTags": "Writing tags…",
                      "VideoThumb": "Adding thumbnail…", "Cut": "Cutting…",
-                     "ToVP9": "Converting to VP9…"}.get(d.get("postprocessor"))
+                     "ToVP9": "Converting to VP9…", "Subs": "Adding subtitles…"}.get(d.get("postprocessor"))
             if label:
                 self.call_soon(self._processing, it, label)
 
@@ -1206,7 +1231,7 @@ class App:
             except Exception as ex:
                 self.call_soon(self._finished, it, "failed", None, E.clean_error(ex))
             else:
-                self.call_soon(self._finished, it, "done", path, time.time() - started)
+                self.call_soon(self._finished, it, "done", path, time.time() - started, fetched.notes)
 
     def _started(self, it, s):
         it.pill_text = None
@@ -1288,14 +1313,21 @@ class App:
     def _processing(self, it, label, frac=1.0):
         self.update_item(it, "processing", frac, label)
 
-    def _finished(self, it, status, path, extra):
+    def _finished(self, it, status, path, extra, notes=None):
+        """notes: what went wrong with the subtitles while the file itself was saved."""
         if status == "done":
             it.path = path
             size = os.path.getsize(path) if path and os.path.exists(path) else 0
             secs = int(extra)
             text = f"Saved as {os.path.basename(path)}  ·  {E.fmt_bytes(size)}  ·  {secs // 60}:{secs % 60:02d}"
+            if notes:
+                langs = ", ".join(n.split(":")[0].upper() for n in notes)
+                text += f"  ·  ⚠ without {langs} subtitles (see the log)"
             self.update_item(it, "done", 1.0, text)
             self.log("ok", f"Done: {ellipsize(it.title, 60)}", f"{os.path.basename(path)} · {E.fmt_bytes(size)}")
+            for n in notes or []:
+                lang, _, why = n.partition(": ")
+                self.log("warn", f"No {lang} subtitles: {ellipsize(it.title, 50)}", why)
         else:
             it.error = extra
             self.update_item(it, status, None, extra)

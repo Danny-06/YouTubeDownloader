@@ -36,6 +36,28 @@ CHAPTER_FORMATS = [("YouTube", "YouTube list (.txt)"), ("CUE", "CUE sheet (.cue)
                    ("Matroska XML", "Matroska XML (.xml)"), ("OGM", "OGM / MKVToolNix (.txt)"),
                    ("FFmetadata", "FFmpeg metadata (.ffmetadata)"), ("WebVTT", "WebVTT (.vtt)"),
                    ("JSON", "JSON (.json)")]
+SUBTITLE_FORMATS = [("SRT", "SRT (.srt)"), ("VTT", "WebVTT (.vtt)"), ("ASS", "ASS (.ass)")]
+COMMON_LANGUAGES = [("ar", "Arabic"), ("ca", "Catalan"), ("zh", "Chinese"), ("nl", "Dutch"), ("en", "English"),
+                    ("fr", "French"), ("de", "German"), ("hi", "Hindi"), ("id", "Indonesian"), ("it", "Italian"),
+                    ("ja", "Japanese"), ("ko", "Korean"), ("pl", "Polish"), ("pt", "Portuguese"), ("ru", "Russian"),
+                    ("es", "Spanish"), ("tr", "Turkish"), ("uk", "Ukrainian"), ("vi", "Vietnamese")]
+# ISO 639-1 (and YouTube's old iw, in, ji, mo) to the 3-letter codes MP4 and MKV keep
+ISO639_2 = dict(zip(*[iter("""aa aar ab abk ae ave af afr ak aka am amh an arg ar ara as asm av ava ay aym az aze
+ba bak be bel bg bul bh bih bi bis bm bam bn ben bo tib br bre bs bos ca cat ce che
+ch cha co cos cr cre cs cze cu chu cv chv cy wel da dan de ger dv div dz dzo ee ewe
+el gre en eng eo epo es spa et est eu baq fa per ff ful fi fin fj fij fo fao fr fre
+fy fry ga gle gd gla gl glg gn grn gu guj gv glv ha hau he heb hi hin ho hmo hr hrv
+ht hat hu hun hy arm hz her ia ina id ind ie ile ig ibo ii iii ik ipk io ido is ice
+it ita iu iku ja jpn jv jav ka geo kg kon ki kik kj kua kk kaz kl kal km khm kn kan
+ko kor kr kau ks kas ku kur kv kom kw cor ky kir la lat lb ltz lg lug li lim ln lin
+lo lao lt lit lu lub lv lav mg mlg mh mah mi mao mk mac ml mal mn mon mr mar ms may
+mt mlt my bur na nau nb nob nd nde ne nep ng ndo nl dut nn nno no nor nr nbl nv nav
+ny nya oc oci oj oji om orm or ori os oss pa pan pi pli pl pol ps pus pt por qu que
+rm roh rn run ro rum ru rus rw kin sa san sc srd sd snd se sme sg sag si sin sk slo
+sl slv sm smo sn sna so som sq alb sr srp ss ssw st sot su sun sv swe sw swa ta tam
+te tel tg tgk th tha ti tir tk tuk tl tgl tn tsn to ton tr tur ts tso tt tat tw twi
+ty tah ug uig uk ukr ur urd uz uzb ve ven vi vie vo vol wa wln wo wol xh xho yi yid
+yo yor za zha zh chi zu zul iw heb in ind ji yid mo rum""".split())] * 2))
 CHAPTER_EXT = {"YouTube": "txt", "CUE": "cue", "Matroska XML": "xml", "OGM": "txt", "FFmetadata": "ffmetadata",
                "WebVTT": "vtt", "JSON": "json"}
 IMAGE_TYPES = ("jpg", "jpeg", "jfif", "png", "webp", "avif", "bmp", "gif", "tif", "tiff")
@@ -230,6 +252,7 @@ class VideoInfo:
     thumb_url: str = None
     full: bool = True  # False: only what a playlist tells; qualities and audio languages aren't known yet
     chapters: int = None  # how many chapters the video has; None: not known (not read yet)
+    subtitles: list = None  # [(language code, name)] uploaded by the creator; None: not known (not read yet)
 
 
 COMMON_HEIGHTS = (2160, 1440, 1080, 720, 480, 360)  # offered until the video is read
@@ -358,8 +381,9 @@ def read_raw(url, cancelled=None):
                 raw = ydl.sanitize_info(info, True)  # what yt-dlp itself keeps for --load-info-json
         finally:
             _next_read = time.monotonic() + random.uniform(*READ_GAP)
-    for k in ("automatic_captions", "subtitles", "heatmap"):  # big and not used
+    for k in ("automatic_captions", "heatmap"):  # big and not used (automatic captions: ~150 auto-translations)
         raw.pop(k, None)
+    (raw.get("subtitles") or {}).pop("live_chat", None)  # a chat replay, not subtitles
     if raw.get("live_status") not in ("is_live", "is_upcoming"):
         with _reads_lock:
             for link in (url, raw.get("webpage_url") or url):  # the download uses the page's own link
@@ -388,6 +412,7 @@ def video_info(info, url):
         audio_tracks=_audio_tracks(formats),
         thumb_url=f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg" if vid else info.get("thumbnail"),
         chapters=len(info.get("chapters") or []),
+        subtitles=subtitle_languages(info),
     )
 
 
@@ -406,9 +431,15 @@ class Settings:
     chapters: bool = True  # the video's chapters in the file (when it has some and the format holds them)
     chapters_format: str = "YouTube"  # Chapters only: the file's format, CHAPTER_FORMATS
     chapters_file: str = ""  # video / audio: also save the chapters as a file next to it, in this format ("": no)
+    # subtitles (uploaded by the creator; never YouTube's automatic ones)
+    subs_langs: list = None  # this video's languages; None: not chosen, the first of subs_prefs it has are taken
+    subs_prefs: list = field(default_factory=list)  # languages to take when a video has them (from the defaults)
+    subs_embed: bool = True  # in the video file (video modes only)
+    subs_file: bool = False  # as files next to it: name.en.srt
+    subs_format: str = "SRT"  # SUBTITLE_FORMATS
 
     def copy(self):
-        return Settings(**self.__dict__)
+        return Settings(**{k: list(v) if isinstance(v, list) else v for k, v in self.__dict__.items()})
 
 
 def final_ext(s):
@@ -566,6 +597,7 @@ class CutPP(PostProcessor):
                 start = max(0.0, c.start - (length - c.length))
         info["duration"] = c.end - start
         info["chapters"] = clip_chapters(info.get("chapters"), Cut(start, c.end), full)
+        info["_cut_start"], info["_cut_end"] = start, c.end  # (the subtitles are cut the same way)
         return [], info
 
 
@@ -1010,6 +1042,174 @@ def save_id3_keeping_chapter_order(f, version):
             f.add(x)
 
 
+def subtitle_languages(raw):
+    """[(code, name)] of the subtitles the creator uploaded (YouTube's automatic ones are never taken)."""
+    return [(code, (entries[0].get("name") if entries else None) or code)
+            for code, entries in (raw.get("subtitles") or {}).items() if code != "live_chat"]
+
+
+def pick_subtitles(s, codes):
+    """The languages to download: the ones chosen for this video, else the first of each preferred language the
+    video has ('es' takes 'es', else 'es-419', 'es-ES'…)."""
+    codes = list(codes)
+    if s.subs_langs is not None:
+        return [c for c in s.subs_langs if c in codes]
+    out = []
+    for p in s.subs_prefs or []:
+        m = p if p in codes else next((c for c in codes if c.split("-")[0].lower() == p.lower()), None)
+        if m and m not in out:
+            out.append(m)
+    return out
+
+
+def wants_subs(s):
+    return s.mode != CHAPTERS_ONLY and (s.subs_file or (s.subs_embed and s.mode != "Audio only"))
+
+
+def iso639_2(code):
+    """The 3-letter language code MP4 and MKV keep (ffmpeg wants it for MP4); 'und' when unknown."""
+    base = code.split("-")[0].lower()
+    return ISO639_2.get(base, base if len(base) == 3 else "und")
+
+
+_SRT_TIME = re.compile(r"(\d+):(\d\d):(\d\d)[,.](\d{3})\s*-->\s*(\d+):(\d\d):(\d\d)[,.](\d{3})")
+
+
+def _srt_stamp(t):
+    ms = int(round(max(0.0, t) * 1000))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def clip_srt(text, start, end):
+    """The cues of an SRT within start..end, timed from start: a cue running over an edge is shortened to it."""
+    out = []
+    for block in re.split(r"\r?\n\s*\r?\n", text.strip()):
+        lines = block.splitlines()
+        i = next((k for k, line in enumerate(lines) if _SRT_TIME.search(line)), None)
+        if i is None:
+            continue
+        g = [int(x) for x in _SRT_TIME.search(lines[i]).groups()]
+        a = g[0] * 3600 + g[1] * 60 + g[2] + g[3] / 1000
+        b = g[4] * 3600 + g[5] * 60 + g[6] + g[7] / 1000
+        a, b = max(a, start), min(b, end if end is not None else b)
+        if b - a < 0.05:
+            continue
+        out.append(f"{len(out) + 1}\n{_srt_stamp(a - start)} --> {_srt_stamp(b - start)}\n" + "\n".join(lines[i + 1:]))
+    return "\n\n".join(out) + "\n" if out else ""
+
+
+def _sub_convert(src, dst, start=None, end=None):
+    """A subtitle file in another format (by dst's extension), cut to start..end with times from start.
+
+    The cut is done on the cues themselves: ffmpeg's seeking in subtitles keeps or drops the cue running over the
+    start depending on the format, and sometimes counts the times from that cue instead of from the cut."""
+    if start is None and end is None:
+        run_ffmpeg(["-i", src, "-map", "0:s:0", dst])
+    else:
+        full = dst + ".full.srt"
+        run_ffmpeg(["-i", src, "-map", "0:s:0", full])
+        with open(full, encoding="utf-8", errors="replace") as fh:
+            text = clip_srt(fh.read(), start or 0.0, end)
+        os.remove(full)
+        if not text:
+            raise RuntimeError("there are no subtitles in the cut")
+        part = dst + ".cut.srt"
+        with open(part, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        if dst.lower().endswith(".srt"):
+            os.replace(part, dst)
+        else:
+            run_ffmpeg(["-i", part, "-map", "0:s:0", dst])
+            os.remove(part)
+    if not os.path.isfile(dst):
+        raise RuntimeError("no file was made")
+
+
+def _lenient_subtitles(ydl):
+    """A language that can't be downloaded (YouTube often answers subtitle requests with HTTP 429) is left out
+    instead of failing the whole video: SubsPP notes it."""
+    write = ydl._write_subtitles
+
+    def lenient(info_dict, filename):
+        old = ydl.params.get("ignoreerrors")
+        ydl.params["ignoreerrors"] = True
+        try:
+            return write(info_dict, filename) or []
+        finally:
+            ydl.params["ignoreerrors"] = old
+    ydl._write_subtitles = lenient
+
+
+class SubsPP(PostProcessor):
+    """The downloaded subtitles (WebVTT from YouTube): cut like the file, converted to the chosen format, put in the
+    video as subtitle tracks and/or kept to go next to the file (finish() moves them)."""
+
+    def __init__(self, downloader, s):
+        super().__init__(downloader)
+        self.s = s
+
+    def run(self, info):
+        s = self.s
+        subs = info.get("requested_subtitles") or {}
+        tracks = [(lang, sub["filepath"]) for lang, sub in subs.items()
+                  if sub.get("filepath") and os.path.isfile(sub["filepath"])]
+        notes = info["_subs_notes"] = [f"{lang}: couldn't be downloaded" for lang in subs
+                                       if lang not in dict(tracks)]
+        info["_subs_files"] = []
+        if not tracks:
+            return [], info
+        folder = os.path.dirname(info["filepath"])
+        start, end = info.get("_cut_start"), info.get("_cut_end")
+        ext = s.subs_format.lower()
+        made = []
+        for lang, src in tracks:
+            dst = os.path.join(folder, f"sub.{lang}.{ext}")
+            try:
+                _sub_convert(src, dst, start, end)
+                made.append((lang, dst))
+            except Exception as ex:
+                notes.append(f"{lang}: {ex}")
+        if made and s.subs_embed and s.mode != "Audio only":
+            self._embed(info, made, dict(subtitle_languages(info)))
+        info["_subs_files"] = made if s.subs_file else []
+        return [], info
+
+    def _embed(self, info, made, names):
+        path = info["filepath"]
+        root, ext = os.path.splitext(path)
+        ext = ext.lower()
+        inputs = []
+        for lang, sub in made:
+            if ext == ".webm" and not sub.endswith(".vtt"):  # WebM holds WebVTT subtitles only
+                vtt = os.path.join(os.path.dirname(sub), f"embed.{lang}.vtt")
+                _sub_convert(sub, vtt)
+                sub = vtt
+            inputs.append((lang, sub))
+        args = ["-i", path]
+        for _lang, sub in inputs:
+            args += ["-i", sub]
+        args += ["-map", "0"]
+        for i in range(len(inputs)):
+            args += ["-map", f"{i + 1}:s:0"]
+        args += ["-map_metadata", "0", "-map_chapters", "0", "-c", "copy"]
+        if ext in (".mp4", ".m4v", ".mov"):
+            args += ["-c:s", "mov_text", "-movflags", "+faststart"]
+        for i, (lang, _sub) in enumerate(inputs):
+            name = names.get(lang, lang)
+            args += [f"-metadata:s:s:{i}", f"language={iso639_2(lang)}", f"-metadata:s:s:{i}", f"title={name}",
+                     f"-metadata:s:s:{i}", f"handler_name={name}"]  # (MP4 keeps a track's name as its handler)
+        out = f"{root}.subs{ext}"
+        try:
+            run_ffmpeg(args + [out])
+        except Exception as ex:
+            try:
+                os.remove(out)
+            except OSError:
+                pass
+            raise RuntimeError(f"Adding the subtitles failed: {ex}")
+        os.replace(out, path)
+
+
 class FlacChaptersPP(PostProcessor):
     """ffmpeg leaves the chapters out of FLAC: they're written as tags, the way Ogg files have them
     (CHAPTER000=0:00:12.000, CHAPTER000NAME=Intro), which players such as VLC and foobar2000 read."""
@@ -1236,6 +1436,7 @@ class Fetched:
     cut: "Cut | None"
     convert: bool
     info: dict
+    notes: list = None  # set by finish(): what went wrong with subtitles, while the file itself was saved
 
 
 def fetch(url, s, outdir, key, progress_hook=None, pp_hook=None, cut=None, cancelled=None):
@@ -1257,6 +1458,8 @@ def fetch(url, s, outdir, key, progress_hook=None, pp_hook=None, cut=None, cance
     if s.thumb and holds_thumb(s):
         check_image(s.thumb)  # rather now than after the download
     raw = read_raw(url, cancelled)  # before anything is created on disk
+    s = s.copy()
+    s.subs_langs = pick_subtitles(s, (raw.get("subtitles") or {}).keys()) if wants_subs(s) else []
     if os.path.exists(os.path.join(outdir, f".ytdl-{key}", PROCESSING_MARK)):
         # finish() was stopped half-way: the file may be cut already, so start over rather than cut it again
         remove_work_dir(outdir, key)
@@ -1291,8 +1494,18 @@ def finish(f, filename, pp_hook=None, cut_progress=None, cancelled=None):
         if not produced or not os.path.isfile(produced):
             raise RuntimeError("Download finished but the output file is missing.")
         ext = os.path.splitext(produced)[1].lstrip(".")
-    target = os.path.join(f.outdir, f"{unique_base(f.outdir, filename, ext)}.{ext}")
+    # name.en.srt goes next to name.mp4: one name that's free for the file and all its subtitle files, so an old
+    # name.en.srt never makes it name.en (2).srt, which players wouldn't take as the video's
+    sub_files = (info or {}).get("_subs_files") or []
+    ends = [ext] + [f"{lang}.{os.path.splitext(sub)[1].lstrip('.')}" for lang, sub in sub_files]
+    base, n = filename, 2
+    while any(os.path.exists(os.path.join(f.outdir, f"{base}.{e}")) for e in ends):
+        base, n = f"{filename} ({n})", n + 1
+    target = os.path.join(f.outdir, f"{base}.{ext}")
     os.replace(produced, target)
+    f.notes = list((info or {}).get("_subs_notes") or [])
+    for (lang, sub), end in zip(sub_files, ends[1:]):
+        os.replace(sub, os.path.join(f.outdir, f"{base}.{end}"))
     remove_work_dir(f.outdir, f.key)
     chapters = (info or {}).get("chapters") or []  # (cut and moved like the file's own, when it's cut)
     if f.s.chapters_file in CHAPTER_EXT and chapters:
@@ -1344,7 +1557,14 @@ def _make_ydl(s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, conv
     repair = lambda d: selfrepair.check() if d.get("status") in ("finished", "started") else selfrepair.ensure()  # noqa: E731
     opts["progress_hooks"] = [repair] + ([progress_hook] if progress_hook else [])
     opts["postprocessor_hooks"] = [repair] + ([pp_hook] if pp_hook else [])
+    subs = s.subs_langs if wants_subs(s) else None  # (fetch() turned the preferences into this video's languages)
+    if subs:
+        opts.update({"writesubtitles": True, "writeautomaticsub": False, "subtitlesformat": "vtt/srt/best",
+                     "subtitleslangs": [re.escape(c) for c in subs]})
     ydl = yt_dlp.YoutubeDL(opts)
+    if subs:  # after cutting and tags, before the thumbnail goes in
+        _lenient_subtitles(ydl)
+        ydl.add_post_processor(SubsPP(ydl, s))
     if s.thumb and holds_thumb(s):
         thumb = prepare_thumb(s.thumb, tmp)
         if s.mode == "Audio only":
@@ -1403,7 +1623,7 @@ def _process(f, tmp, pp_hook, cut_progress, cancelled):
 
 
 __all__ = [
-    "MODES", "CHAPTERS_ONLY", "VIDEO_FORMATS", "AUDIO_FORMATS", "AUDIO_QUALITIES", "VIDEO_FORMAT_HELP", "DownloadCancelled",
+    "MODES", "CHAPTERS_ONLY", "SUBTITLE_FORMATS", "COMMON_LANGUAGES", "VIDEO_FORMATS", "AUDIO_FORMATS", "AUDIO_QUALITIES", "VIDEO_FORMAT_HELP", "DownloadCancelled",
     "Entry", "Playlist", "VideoInfo", "Settings", "classify_link", "playlist_url", "video_url",
     "fetch_playlist", "fetch_video", "download", "fetch", "finish", "Fetched", "final_ext", "safe_filename",
     "unique_base",

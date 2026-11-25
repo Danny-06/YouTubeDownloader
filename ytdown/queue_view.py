@@ -20,9 +20,11 @@ from PIL import Image, ImageDraw, ImageTk
 
 from . import engine as E
 from . import theme as T
+from .subtitles import subtitles_toggle
 from .widgets import PopupMenu, draw_icon, place_cursor
 
 THUMB = (128, 72)
+NAME_MIN = 150  # narrowest name field before the card's buttons show just their icons
 CARD_H = 122  # logical px; every card has the same height so positions are simple arithmetic
 GAP = 8
 MODE_ICONS = {"Video + audio": ("film", "note"), "Video only": ("film",), "Audio only": ("note",),
@@ -78,6 +80,9 @@ class Item:
         meta = " · ".join(x for x in (self.info.channel, E.fmt_duration(self.info.duration)) if x)
         if len(self.info.audio_tracks) > 1:
             meta += f" · {len(self.info.audio_tracks)} audio languages"
+        if self.info.subtitles:
+            k = len(self.info.subtitles)
+            meta += f" · subtitles in {k} language{'s' if k != 1 else ''}"
         n = self.info.chapters
         if n:
             meta += f" · {n} chapter{'s' if n != 1 else ''}"
@@ -390,7 +395,7 @@ class VirtualQueue(tk.Frame):
         if fill:
             _round_rect(c, x0, y, x1, y + h, p(8), fill=fill, outline="", tags="draw")
         if icon:
-            isz, gap = p(15), p(6)
+            isz, gap = p(15), (p(6) if label else 0)
             group = isz + gap + self.f_text.measure(label)
             gx = (x0 + x1) / 2 - group / 2
             c.create_image(gx + isz / 2, y + h / 2, image=self._icon_photo(icon, isz, fg), tags="draw")
@@ -571,17 +576,22 @@ class VirtualQueue(tk.Frame):
             c.create_text(hx, y + p(41), text=self.fit(hint, self.f_small, right - hx), anchor="w", font=self.f_small,
                           fill=col[hint_kind], tags="draw")
 
-        # row 3: name field, extension, cut button
+        # row 3: name field, extension, cut button, chapters and subtitles buttons (just their icons when the name
+        # field would get too narrow)
         fy, fh = y + p(53), p(27)
         cut_w = p(96)
-        cx = self._button(right, fy, cut_w, fh, E.fmt_time(it.cut.length) if it.cut else "Cut", it,
-                          "cut", "accent" if it.cut else "secondary", enabled=editable, icon="scissors")
-        toggle = chapters_toggle(it)
-        if toggle is not None:  # opens the Chapters menu; coloured when chapters are saved in some way
-            label, on, enabled = toggle
-            bw = max(p(122), self.f_text.measure(label) + p(15 + 6 + 24))
-            cx = self._button(cx - p(6), fy, bw, fh, label, it, "chapters", "accent" if on else "secondary",
-                              enabled=enabled, icon="list")
+        cut_label = E.fmt_time(it.cut.length) if it.cut else "Cut"
+        # (state, action, icon, narrowest width): chapters next to Cut, subtitles left of it; coloured when on
+        toggles = [(state, action, ic, least) for state, action, ic, least in (
+            (chapters_toggle(it), "chapters", "list", 122), (subtitles_toggle(it, editable), "subs", "subtitles", 96))
+            if state is not None]
+        widths = [max(p(least), self.f_text.measure(state[0]) + p(15 + 6 + 24)) for state, _, _, least in toggles]
+        compact = right - left - cut_w - sum(widths) - p(6) * len(toggles) - p(70) < p(NAME_MIN)
+        cx = self._button(right, fy, cut_w, fh, cut_label, it, "cut", "accent" if it.cut else "secondary",
+                          enabled=editable, icon="scissors")
+        for ((label, on, enabled), action, ic, _), bw in zip(toggles, widths):
+            cx = self._button(cx - p(6), fy, p(34) if compact else bw, fh, "" if compact else label, it, action,
+                              "accent" if on else "secondary", enabled=enabled, icon=ic)
         ext = "." + E.final_ext(it.settings) if (it.settings and it.info) else ""
         ex = cx - p(8) - p(54)
         c.create_text(ex, fy + fh / 2, text=ext, anchor="w", font=self.f_text, fill=col["muted"], tags="draw")
@@ -698,6 +708,8 @@ class VirtualQueue(tk.Frame):
             if p is not None and getattr(p, "_card_dd", None) == (it.uid, "chapters"):
                 return  # clicking it again closes it
             self.after_idle(lambda: self._open_chapters_menu(it))
+        elif action == "subs":
+            self.after(10, lambda: app.open_subtitles(it))  # after this click: the window takes the mouse
         elif action == "thumb":
             # after this click: the menu would be closed by it, and the file window would keep the mouse
             if it.settings.thumb:

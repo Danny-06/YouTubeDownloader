@@ -263,6 +263,14 @@ def draw_icon(name, px, col):
                 r = 0.075
                 d.ellipse([(0.16 - r) * s, (y - r) * s, (0.16 + r) * s, (y + r) * s], fill=col)
                 d.line(P((0.34, y), (0.88, y)), fill=col, width=w)
+        elif name == "subtitles":  # a screen with two lines of text at the bottom
+            w = max(2, int(s * 0.085))
+            d.rounded_rectangle([0.06 * s, 0.18 * s, 0.94 * s, 0.82 * s], radius=s * 0.12, outline=col, width=w)
+            lw = max(2, int(s * 0.09))
+            d.line(P((0.22, 0.56), (0.52, 0.56)), fill=col, width=lw)
+            d.line(P((0.60, 0.56), (0.78, 0.56)), fill=col, width=lw)
+            d.line(P((0.22, 0.69), (0.40, 0.69)), fill=col, width=lw)
+            d.line(P((0.48, 0.69), (0.78, 0.69)), fill=col, width=lw)
         elif name == "check":
             d.line(P((0.16, 0.54), (0.40, 0.78), (0.84, 0.26)), fill=col, width=max(2, int(s * 0.12)), joint="curve")
         elif name == "film":
@@ -773,6 +781,12 @@ def _place(win, w, h, cx, cy):
     win.geometry(f"{w}x{h}+{x}+{max(top, y)}")
 
 
+def req_height(win):
+    """The height win asks for, in the scaled units center_on() and geometry() take (Tk gives real pixels)."""
+    win.update_idletasks()
+    return int(win.winfo_reqheight() / win._get_window_scaling() + 0.999)
+
+
 def center_on(win, parent, w, h):
     """Over the middle of parent, a little above centre."""
     parent.update_idletasks()
@@ -878,7 +892,7 @@ class ChoiceDialog(ctk.CTkToplevel):
         self.protocol("WM_DELETE_WINDOW", lambda: self._pick(None))
         self.bind("<Escape>", lambda e: self._pick(None))
         self.update_idletasks()
-        center_on(self, parent, width, self.winfo_reqheight())
+        center_on(self, parent, width, req_height(self))
         show_dialog(self)
 
     def _pick(self, value):

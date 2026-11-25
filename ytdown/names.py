@@ -99,7 +99,8 @@ class Plan:
 
 
 def plan(entries, outdir, files=None):
-    """entries: [(key, typed_name, title, ext)] in queue order. Returns {key: Plan}.
+    """entries: [(key, typed_name, title, ext)] or [(key, typed_name, title, ext, also)] in queue order, also being
+    the endings of files saved next to it with the same name (["en.srt"]: name.en.srt). Returns {key: Plan}.
 
     Earlier videos keep their name; a later one with the same name and extension (ignoring case, as
     Windows does) or one whose file is already in the folder gets ' (2)', ' (3)'… like Explorer does.
@@ -108,7 +109,8 @@ def plan(entries, outdir, files=None):
     limit = room(outdir)
     taken = set()
     out = {}
-    for key, typed, title, ext in entries:
+    for key, typed, title, ext, *also in entries:
+        ends = [ext] + list(also[0] if also else [])
         fallback = check(title or "video", max_len=limit)[0]
         name, problems = check(typed, fallback, limit)
         base, n = name, 2
@@ -116,7 +118,7 @@ def plan(entries, outdir, files=None):
         dup = False
         while True:
             fname = f"{base}.{ext}".lower()
-            if fname in files:
+            if any(f"{base}.{e}".lower() in files for e in ends):
                 exists = True
             elif fname in taken:
                 dup = True

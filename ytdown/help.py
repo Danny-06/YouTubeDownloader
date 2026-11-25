@@ -26,6 +26,11 @@ GUIDE = [
         "it with the same name, in any of the formats above. "
         "With a cut, only the chapters in it are kept, timed from the cut's start. The card says how many chapters a "
         "video has; WAV can't hold them, but can have a chapters file (a CUE sheet suits it).",
+        "Subtitles (the button left of Chapters, showing the languages it takes) opens a window with the video's "
+        "languages: tick the ones you want, in the video as tracks the player can switch on (MP4, MKV, WebM), and/or "
+        "as files next to it (name.es.srt), in SRT, WebVTT or ASS. Audio gets files only. Only subtitles the creator "
+        "uploaded are offered: YouTube's automatic ones are never downloaded. In the defaults, tick your preferred "
+        "languages: new videos that have them get them ticked. With a cut, the subtitles are cut too.",
         "Quality: only the resolutions the video really has. Format: MP4 · H.264 plays everywhere; MKV and "
         "WebM keep the highest quality. For audio: MP3, M4A, Opus, WAV or FLAC.",
         "Cover (audio only): the video thumbnail as cover art, so players like VLC show a picture. 16:9 cuts off black "
