@@ -448,12 +448,14 @@ class App:
         self.queue.grid(row=2, column=0, sticky="nsew")
 
     def build_side(self, parent):
-        side = ctk.CTkFrame(parent, fg_color=T.SURFACE, corner_radius=14, border_width=1, border_color=T.BORDER,
-                            width=300)
-        side.grid(row=0, column=1, rowspan=2, sticky="ns")
-        side.grid_propagate(False)
+        panel = self.side_panel = ctk.CTkFrame(parent, fg_color=T.SURFACE, corner_radius=14, border_width=1,
+                                               border_color=T.BORDER, width=300)
+        panel.grid(row=0, column=1, rowspan=2, sticky="ns")
+        panel.grid_propagate(False)
+        panel.columnconfigure(0, weight=1)
+        panel.rowconfigure(0, weight=1)
+        side = self._side_scroll_area(panel)  # the settings scroll when the window is too short for them
         side.columnconfigure(0, weight=1)
-        side.rowconfigure(20, weight=1)
         pad = {"padx": 18}
 
         ctk.CTkLabel(side, text="Defaults for new videos", font=T.font(15, "bold"), text_color=T.TEXT,
@@ -533,9 +535,11 @@ class App:
         frow.grid(row=19, column=0, sticky="ew", **pad)
         button(frow, "Change…", self.choose_folder, kind="secondary", height=30, width=124).pack(side="left")
         button(frow, "Open", self.open_folder, kind="ghost", height=30, width=80).pack(side="left", padx=(8, 0))
+        ctk.CTkFrame(side, fg_color="transparent", height=4).grid(row=20, column=0)
 
-        bottom = ctk.CTkFrame(side, fg_color="transparent")
-        bottom.grid(row=21, column=0, sticky="sew", pady=(6, 14), **pad)
+        # always in view, under the scrolling part
+        bottom = self.bottom_area = ctk.CTkFrame(panel, fg_color="transparent")
+        bottom.grid(row=1, column=0, sticky="sew", pady=(6, 14), **pad)
         bottom.columnconfigure(0, weight=1)
         self.summary = ctk.CTkLabel(bottom, text="", font=T.font(13), text_color=T.MUTED, anchor="w")
         self.summary.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
@@ -547,6 +551,46 @@ class App:
 
         self.update_folder_label()
         self.refresh_default_fields()
+
+    def _side_scroll_area(self, panel):
+        """A frame in panel that scrolls (wheel or bar) when it's taller than the room it has. The bar only shows
+        then, in the panel's right margin, so the fields keep their width."""
+        canvas = self.side_canvas = tk.Canvas(panel, highlightthickness=0, bd=0, bg=T.pick(T.SURFACE))
+        canvas.grid(row=0, column=0, sticky="nsew", padx=2, pady=(2, 0))  # (inside the panel's border)
+        inner = ctk.CTkFrame(canvas, fg_color=T.SURFACE, corner_radius=0)
+        item = canvas.create_window(0, 0, window=inner, anchor="nw")
+        def scroll(*args):
+            PopupMenu.close_current()  # a dropdown's list would stay where its field was
+            canvas.yview(*args)
+        bar = self.side_bar = ctk.CTkScrollbar(panel, command=scroll, button_color=T.FIELD_HOVER,
+                                               button_hover_color=T.BORDER_STRONG, fg_color="transparent", width=12)
+        canvas.configure(yscrollcommand=bar.set)
+
+        def fit(_e=None):
+            canvas.itemconfigure(item, width=canvas.winfo_width())
+            canvas.configure(scrollregion=(0, 0, canvas.winfo_width(), inner.winfo_reqheight()))
+            if inner.winfo_reqheight() > canvas.winfo_height() + 1:
+                bar.place(in_=canvas, relx=1.0, x=1, rely=0.0, relheight=1.0, anchor="ne")
+            else:
+                bar.place_forget()
+                canvas.yview_moveto(0)
+        canvas.bind("<Configure>", fit)
+        inner.bind("<Configure>", fit)
+
+        def wheel(e):
+            if not bar.winfo_ismapped():
+                return
+            try:
+                w = panel.winfo_containing(e.x_root, e.y_root)
+            except (KeyError, tk.TclError):
+                return
+            if w is not None and str(w).startswith(str(panel)) and not str(w).startswith(str(self.bottom_area)):
+                PopupMenu.close_current()
+                canvas.yview_scroll(int(-e.delta / 120 * 3), "units")
+        self._side_wheel = wheel
+        self.root.bind_all("<MouseWheel>", wheel, add="+")
+        canvas.configure(yscrollincrement=12)
+        return inner
 
     def build_activity(self, parent):
         box = self.activity = ctk.CTkFrame(parent, fg_color=T.SURFACE, corner_radius=14, border_width=1,
@@ -597,6 +641,7 @@ class App:
 
     def _after_theme(self):
         self.queue.layout()  # now, not at idle: it is part of the one repaint
+        self.side_canvas.configure(bg=T.pick(T.SURFACE))
         self.menubar.repaint()
         for tag, color in T.LOG_LEVELS.items():
             self.log_box.tag_config(tag, foreground=T.pick(color))
