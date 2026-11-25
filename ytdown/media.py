@@ -381,7 +381,8 @@ def fetch_source(url):
         duration = duration or p["duration"]
         width, height = width or p["width"], height or p["height"]
         if audio is None and video.get("acodec") is None and p["audio"]:
-            audio = video
+            # X: each file holds the sound too; the smallest one loads the waveform fastest
+            audio = min((f for f in videos if f.get("acodec") is None), key=lambda f: f.get("tbr") or 1e9)
         if not duration:
             raise RuntimeError("Couldn't find out how long this video is.")
     if audio is None and video.get("acodec") not in (None, "none"):
@@ -394,10 +395,19 @@ def fetch_source(url):
         sb = Storyboard(best, headers, duration)
     video_end = stream_length(video, duration)
     duration = max(video_end or 0, stream_length(audio, duration) or 0) if video_end else duration
+
+    def size_of(f):
+        if not f or f.get("filesize"):
+            return (f or {}).get("filesize")
+        if f.get("vcodec") is None and f.get("acodec") is None:  # X: its estimates run several times too big
+            try:
+                return RangeProxy._size(f["url"], f.get("http_headers") or headers)
+            except Exception:
+                return None
+        return f.get("filesize_approx")
     src = Source(duration, fps, video["url"], audio["url"] if audio else None,
                  dict(vheaders), width or 16, height or 9,
-                 sb, (audio or {}).get("filesize") or (audio or {}).get("filesize_approx"),
-                 info.get("title") or "", video.get("filesize") or video.get("filesize_approx"), video_end)
+                 sb, size_of(audio), info.get("title") or "", size_of(video), video_end)
     src.page = url
     src.available_at = max([f.get("available_at") or 0 for f in (video, audio) if f] or [0])
     return src
