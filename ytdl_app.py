@@ -56,6 +56,9 @@ def selftest(url, outdir):
     report.append(f"ffmpeg: {E.find_ffmpeg()}")
     import yt_dlp
 
+    from ytdown.version import VERSION
+
+    report.append(f"app: v{VERSION}")
     report.append(f"yt-dlp: {yt_dlp.version.__version__} from {os.path.dirname(os.path.dirname(yt_dlp.__file__))}")
     os.makedirs(outdir, exist_ok=True)
     with open(os.path.join(outdir, "selftest.txt"), "w", encoding="utf-8") as f:

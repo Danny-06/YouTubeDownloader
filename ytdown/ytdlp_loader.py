@@ -131,7 +131,9 @@ def first_run_window():
 
     ctk.set_appearance_mode("dark")
     root = ctk.CTk()
-    root.title("YouTube Downloader")
+    from .version import VERSION
+
+    root.title(f"YouTube Downloader v{VERSION}")
     root.geometry("520x250")
     root.resizable(False, False)
     ok = {"done": False}

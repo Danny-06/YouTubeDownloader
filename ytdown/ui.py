@@ -19,6 +19,7 @@ from . import engine as E
 from . import names as N
 from . import selfrepair
 from . import ytdlp_loader
+from .version import VERSION
 from . import theme as T
 from .playlist import PlaylistDialog
 from .queue_store import PENDING, STOPPED, QueueStore
@@ -144,7 +145,7 @@ class App:
         # CustomTkinter hides and shows the whole window to recolour its title bar: it flickers. apply_theme does it.
         root._deactivate_windows_window_header_manipulation = True
 
-        root.title(f"{APP_NAME} (private)" if private else APP_NAME)
+        root.title(f"{APP_NAME} v{VERSION}" + (" (private)" if private else ""))
         root.minsize(*MIN_SIZE)
         center_screen(root, *MIN_SIZE)
         keep_on_screen(root, *MIN_SIZE)
@@ -1336,7 +1337,7 @@ class App:
     def about(self):
         where = os.path.dirname(os.path.dirname(yt_dlp.__file__))
         source = "the yt-dlp file next to the app" if os.path.isfile(where) else where
-        ChoiceDialog.ask(self.root, APP_NAME,
+        ChoiceDialog.ask(self.root, f"{APP_NAME} v{VERSION}",
                          f"yt-dlp {yt_dlp.version.__version__}  ({source})\n"
                          f"ffmpeg: {'built in' if E.find_ffmpeg() else 'not found'}\n"
                          f"deno: {'found' if E.find_deno() else 'not installed (optional)'}\n\n"
