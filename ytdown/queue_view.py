@@ -497,7 +497,14 @@ class VirtualQueue(tk.Frame):
         self.stop_editing()
         title = (it.info.title if it.info else "") or it.title
         channel = (it.info.channel if it.info else "") or it.channel
-        rows = [{"label": "Copy link", "command": lambda: self.copy_link(it)}]
+        rows = []
+        if it.info is not None and it.status in ("ready", "failed", "cancelled", "queued"):
+            running = self.app.runner is not None and self.app.runner.is_alive()
+            first = self.app.first_up[:1] == [it]
+            if not (it.status == "queued" and (first or not running)):
+                rows += [{"label": "Download next" if running else "Download now",
+                          "command": lambda: self.after(10, lambda: self.app.download_now(it))}, None]
+        rows.append({"label": "Copy link", "command": lambda: self.copy_link(it)})
         if title:
             rows.append({"label": "Copy title", "command": lambda: self.copy_text("Title", title)})
         if channel:
@@ -560,6 +567,8 @@ class VirtualQueue(tk.Frame):
             rx = self._button(rx, y + p(7), p(72), p(26), "Open", it, "open", icon="play") - p(8)
         elif it.status in ("failed", "cancelled", "blocked"):
             rx = self._button(rx, y + p(7), p(70), p(26), "Retry", it, "retry") - p(8)
+        elif it.status == "ready" and it.info is not None:  # just this one, now (or next, during a run)
+            rx = self._button(rx, y + p(7), p(110), p(26), "Download", it, "download", icon="download") - p(8)
         title = it.info.title if it.info else (it.title or it.url)
         c.create_text(left, y + p(20), text=self.fit(title, self.f_title, rx - left), anchor="w",
                       font=self.f_title, fill=col["text"], tags="draw")
@@ -709,6 +718,8 @@ class VirtualQueue(tk.Frame):
             self.copy_link(it)
         elif action == "retry":
             app.retry_item(it)
+        elif action == "download":
+            self.after(10, lambda: app.download_now(it))  # after this click (a name question may open)
         elif action == "open":
             if it.path and os.path.exists(it.path):
                 os.startfile(it.path)

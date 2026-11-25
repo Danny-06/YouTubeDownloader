@@ -273,6 +273,11 @@ def draw_icon(name, px, col):
             d.line(P((0.48, 0.69), (0.78, 0.69)), fill=col, width=lw)
         elif name == "check":
             d.line(P((0.16, 0.54), (0.40, 0.78), (0.84, 0.26)), fill=col, width=max(2, int(s * 0.12)), joint="curve")
+        elif name == "download":  # an arrow down onto a tray
+            w = max(2, int(s * 0.1))
+            d.line(P((0.5, 0.08), (0.5, 0.58)), fill=col, width=w)
+            d.polygon(P((0.26, 0.42), (0.74, 0.42), (0.5, 0.70)), fill=col)
+            d.line(P((0.12, 0.66), (0.12, 0.88), (0.88, 0.88), (0.88, 0.66)), fill=col, width=w, joint="curve")
         elif name == "film":
             d.rounded_rectangle([0.04 * s, 0.14 * s, 0.96 * s, 0.86 * s], radius=s * 0.1, fill=col)
             for x in (0.10, 0.78):

@@ -197,6 +197,8 @@ class App:
         self._header_job = None
         self._names_job = None
         self.runner = None
+        self.run_ending = False  # the runner found nothing more to download and is stopping
+        self.first_up = []  # cards whose Download was pressed during a run: they go before the rest
         self.cancel_flag = threading.Event()
         self.reading = 0  # playlists being read
         self.log_lines = []
@@ -1150,7 +1152,46 @@ class App:
     def download_all(self):
         if self.runner and self.runner.is_alive():
             return
-        todo = [it for it in self.items if it.status in ("ready", "failed", "cancelled")]
+        self._start([it for it in self.items if it.status in ("ready", "failed", "cancelled")])
+
+    def download_now(self, it):
+        """One card's Download: just this video now; while others download, it goes next."""
+        if it.info is None or it not in self.items or it.status not in ("ready", "failed", "cancelled", "queued"):
+            return
+        if it.status != "queued":
+            self.update_names()
+            if it.name_problems:
+                choice = NameDialog.ask(self.root, [it])
+                if choice is None:
+                    return
+                if choice == "review":
+                    self.start_review([it])
+                    return
+                self.fix_names([it])
+        with self.lock:
+            running = self.runner is not None and self.runner.is_alive() and not self.run_ending
+            if running:
+                if it in self.first_up:
+                    self.first_up.remove(it)
+                self.first_up.append(it)
+                it.status = "queued"
+        if running:
+            self.update_item(it, "queued", 0.0, "Next")
+            self.log("info", "Downloading next", ellipsize(it.info.title or it.title, 60))
+            self.refresh_queue_header()
+        elif self.runner is None or not self.runner.is_alive():
+            self._start([it])
+        else:  # the run is just ending: start this one once it has
+            self.root.after(300, lambda: self.download_now(it))
+
+    def _next_queued(self):
+        """(under self.lock) What downloads next: cards whose Download was pressed first, else the queue's order."""
+        self.first_up = [i for i in self.first_up if i.status == "queued" and i in self.items]
+        if self.first_up:
+            return self.first_up[0]
+        return next((i for i in self.items if i.status == "queued"), None)
+
+    def _start(self, todo):
         if not todo or not self._folder_fits(self.outdir):
             return
         self.update_names()
@@ -1172,6 +1213,7 @@ class App:
         for it in todo:
             self.update_item(it, "queued", 0.0, "Waiting…")
         self.cancel_flag.clear()
+        self.run_ending = False
         self.runner = threading.Thread(target=self._run_queue, daemon=True)
         self.runner.start()
         self.log("info", f"Downloading {len(todo)} video{'s' if len(todo) != 1 else ''}", f"to {self.short_outdir()}")
@@ -1204,9 +1246,11 @@ class App:
             if not first and not self._pause():
                 break
             with self.lock:
-                it = next((i for i in self.items if i.status == "queued"), None)
+                it = self._next_queued()
                 if it:
                     it.status = "downloading"
+                else:
+                    self.run_ending = True  # (a card's Download now waits for this run to end, then starts one)
             if it is None:
                 break
             first = False
@@ -1216,6 +1260,8 @@ class App:
         to_process.put(None)
         processor.join()
         with self.lock:
+            self.run_ending = True
+            self.first_up = []
             for i in self.items:
                 if i.status == "queued":
                     i.status = "ready"
@@ -1226,7 +1272,8 @@ class App:
         cancelled."""
         end, shown = time.monotonic() + random.uniform(*PAUSE), None
         while True:
-            it = next((i for i in list(self.items) if i.status == "queued"), None)
+            with self.lock:
+                it = self._next_queued()
             if it is None or self.cancel_flag.is_set():
                 return False
             left = end - time.monotonic()

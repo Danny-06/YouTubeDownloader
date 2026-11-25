@@ -75,6 +75,8 @@ GUIDE = [
     ]),
     ("Downloading", [
         "Download all runs the queue one video at a time. Cancel stops; Retry continues where it stopped.",
+        "Download on a card (or Download now when you right-click it) downloads just that video, without the "
+        "rest of the queue. While other videos are downloading it goes next (right-click: Download next).",
         "The icons on a card's picture show what's saved: film and note (video with sound), film (no sound), a "
         "note (audio only), or a list (chapters only).",
         "There's a pause of 5 to 10 seconds between downloads, and playlist videos are only read when they're "
