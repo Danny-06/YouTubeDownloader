@@ -164,7 +164,7 @@ def chapters_menu(s, changed):
         {"label": "No chapters in the file", "checked": not (s.chapters and embed), "enabled": embed,
          "command": lambda: pick(chapters=False)},
         None,
-        {"label": "No chapters file", "checked": not s.chapters_file, "command": lambda: pick(chapters_file="")},
+        {"label": "Don't save a chapters file", "checked": not s.chapters_file, "command": lambda: pick(chapters_file="")},
     ]
     for v, label in E.CHAPTER_FORMATS:
         entries.append({"label": f"Also save {label}",

@@ -23,12 +23,25 @@ from .version import VERSION
 from . import theme as T
 from .playlist import PlaylistDialog
 from .queue_store import PENDING, STOPPED, QueueStore
-from .queue_view import EDITABLE, Item, VirtualQueue, chapters_label, chapters_menu, ellipsize
+from .queue_view import EDITABLE, Item, VirtualQueue, can_embed_chapters, chapters_menu, ellipsize
 from .widgets import (ChoiceDialog, Dropdown, MenuBar, PopupMenu, ThumbLoader, arrows_leave_selection, button, center_on, dark_titlebar, frozen, grab_free_while_minimized, keep_on_screen,
                       center_screen, click_anywhere, icon, prepare_dialog, set_window_icon, show_dialog)
 
 APP_NAME = "YouTube Downloader"
 MIN_SIZE = (980, 740)  # it opens at this size; the defaults panel needs it in audio mode
+def defaults_chapters_label(s):
+    """The defaults panel's Chapters button, spelled out (it has room the card's button doesn't)."""
+    inside = s.chapters and can_embed_chapters(s)
+    ext = E.CHAPTER_EXT.get(s.chapters_file)
+    if inside and ext:
+        text = f"in the file + .{ext} file"
+    elif ext:
+        text = f"only a .{ext} file"
+    else:
+        text = "in the file" if inside else "off"
+    return f"Chapters: {text}  ▾"
+
+
 CHAPTER_FORMAT_HELP = {
     "YouTube": "One line per chapter, 0:00 Intro, as in YouTube descriptions. Paste it anywhere.",
     "CUE": "For audio players and CD tools: each chapter becomes a track of the audio file next to it (same name, "
@@ -879,7 +892,7 @@ class App:
         self.chapters_help.configure(text=CHAPTER_FORMAT_HELP.get(self.defaults.chapters_format, "") +
                                      "\n\nNothing is downloaded. With a cut: the chapters in it, timed from its start.")
         self.checks.grid_remove() if chapters else self.checks.grid()
-        self.chapters_btn.configure(text=chapters_label(self.defaults))
+        self.chapters_btn.configure(text=defaults_chapters_label(self.defaults))
         self.format_help.configure(text=E.VIDEO_FORMAT_HELP.get(self.defaults.video_format, ""))
         self.d_aquality.set_state("disabled" if self.defaults.audio_format in E.LOSSLESS else "normal")
         self.d_cover.set_state("disabled" if self.defaults.audio_format in E.NO_COVER_FORMATS else "normal")
