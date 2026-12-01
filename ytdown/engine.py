@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 
 import yt_dlp
@@ -526,10 +526,14 @@ _reads_lock = threading.Lock()
 
 
 class _Lane:
+    """A site's reads start in the order their tickets were taken (a Lock or Semaphore lets waiting threads go in
+    any order, so the cards loaded in a jumbled order)."""
+
     def __init__(self):
-        self.turn = threading.Lock()  # (held while waiting for the next start)
+        self.cond = threading.Condition()
+        self.waiting = deque()  # tickets, first come first served
+        self.going = 0
         self.next = 0.0
-        self.slots = threading.Semaphore(READ_AT_ONCE)
 
 
 _lanes = {}
@@ -539,6 +543,25 @@ _lanes_lock = threading.Lock()
 def _lane(url):
     with _lanes_lock:
         return _lanes.setdefault(site_of(split_part(url)[0]) or "other", _Lane())
+
+
+def read_ticket(url):
+    """A place in the line of the url's site. Take it when the order is decided (the loader picking the next card),
+    then pass it to fetch_video."""
+    lane = _lane(url)
+    ticket = object()
+    with lane.cond:
+        lane.waiting.append(ticket)
+    return ticket
+
+
+def _drop_ticket(lane, ticket):
+    with lane.cond:
+        try:
+            lane.waiting.remove(ticket)
+        except ValueError:
+            pass
+        lane.cond.notify_all()
 
 
 def _read_key(url):
@@ -583,28 +606,40 @@ def _signin_refused(ex):
     return bool(re.search(r"HTTP Error 40[01]|Unauthorized|Bad Request", str(ex), re.I))
 
 
-def read_raw(url, cancelled=None):
+def read_raw(url, cancelled=None, ticket=None):
     """yt-dlp's info about a video (don't change it), read now or kept from a recent read."""
+    lane = _lane(url)
     raw = cached_read(url)
     if raw is not None:
+        if ticket is not None:
+            _drop_ticket(lane, ticket)
         return raw
-    lane = _lane(url)
-    while not lane.slots.acquire(timeout=0.1):
-        if cancelled and cancelled():
-            raise DownloadCancelled("Cancelled")
+    if ticket is None:
+        ticket = read_ticket(url)
     try:
-        with lane.turn:
-            while time.monotonic() < lane.next:
+        with lane.cond:
+            while True:
                 if cancelled and cancelled():
                     raise DownloadCancelled("Cancelled")
-                time.sleep(0.1)
-            raw = cached_read(url)  # read by someone else meanwhile
-            if raw is not None:
-                return raw
-            lane.next = time.monotonic() + random.uniform(*READ_GAP)
+                if lane.waiting and lane.waiting[0] is ticket:
+                    raw = cached_read(url)  # read by someone else meanwhile: no need to wait
+                    if raw is not None:
+                        return raw
+                    if lane.going < READ_AT_ONCE and time.monotonic() >= lane.next:
+                        lane.waiting.popleft()
+                        lane.going += 1
+                        lane.next = time.monotonic() + random.uniform(*READ_GAP)
+                        lane.cond.notify_all()
+                        break
+                lane.cond.wait(0.1)
+    finally:
+        _drop_ticket(lane, ticket)  # (gone already when it got its turn)
+    try:
         return _read_now(url)
     finally:
-        lane.slots.release()
+        with lane.cond:
+            lane.going -= 1
+            lane.cond.notify_all()
 
 
 def _read_now(url):
@@ -676,8 +711,8 @@ def _keep(url, raw, *more):
             _reads.popitem(last=False)
 
 
-def fetch_video(url, cancelled=None):
-    return video_info(read_raw(url, cancelled), url)
+def fetch_video(url, cancelled=None, ticket=None):
+    return video_info(read_raw(url, cancelled, ticket), url)
 
 
 def short_side(f):

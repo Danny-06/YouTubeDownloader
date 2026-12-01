@@ -290,19 +290,21 @@ class App:
                     self.loaders -= 1
                     return
                 it = self.to_load.popleft()
-            if it not in self.items or it.status != "fetching":
-                continue  # removed before its turn
+                if it not in self.items or it.status != "fetching":
+                    continue  # removed before its turn
+                ticket = E.read_ticket(it.url)  # (now, so the site's reads start in the queue's order)
             try:
-                info = E.fetch_video(it.url)
+                info = E.fetch_video(it.url, ticket=ticket)
             except E.MultiVideo as multi:
                 self.call_soon(self._split_post, it, multi)
             except Exception as ex:
                 block = E.block_reason(ex)
                 self.call_soon(self._info_failed, it, E.clean_error(ex), block)
-                if block:  # asking for the rest would only make it last longer; they wait for Retry
+                if block:  # asking that site for the rest would only make it last longer; they wait for Retry
+                    site = E.site_of(it.url)
                     with self.lock:
-                        rest = list(self.to_load)
-                        self.to_load.clear()
+                        rest = [r for r in self.to_load if E.site_of(r.url) == site]
+                        self.to_load = deque(r for r in self.to_load if E.site_of(r.url) != site)
                     self.call_soon(self._not_tried, rest, block)
             else:
                 self.call_soon(self._info_ready, it, info)
