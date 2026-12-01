@@ -24,10 +24,10 @@ from . import theme as T
 from .logins import LoginsDialog, describe as describe_logins
 from .playlist import PlaylistDialog
 from .subtitles import SubtitlesDialog, defaults_subtitles_label, subtitle_files
-from .queue_store import PENDING, STOPPED, QueueStore
+from .queue_store import PENDING, STOPPED, QueueStore, from_dict, to_dict
 from .queue_view import EDITABLE, Item, VirtualQueue, can_embed_chapters, chapters_menu, ellipsize
 from .widgets import (ChoiceDialog, Dropdown, MenuBar, PopupMenu, ThumbLoader, arrows_leave_selection, button, center_on, dark_titlebar, frozen, grab_free_while_minimized, keep_on_screen,
-                      center_screen, click_anywhere, icon, prepare_dialog, req_height, set_window_icon, show_dialog)
+                      center_screen, click_anywhere, fit_screen, icon, prepare_dialog, req_height, set_window_icon, show_dialog)
 
 APP_NAME = "YouTube Downloader"
 MIN_SIZE = (980, 776)  # it opens at this size; the defaults panel needs it in audio mode
@@ -120,11 +120,20 @@ class NameDialog(ctk.CTkToplevel):
                                 "another video in the queue, are adjusted automatically. Or rename them yourself.",
                      font=T.font(13), text_color=T.MUTED, anchor="w", justify="left",
                      wraplength=width - 50).pack(fill="x", pady=(6, 12))
+        # the buttons first, at the bottom: when the names don't fit on the screen, names go, never the buttons
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(side="bottom", fill="x", pady=(16, 0))
+        button(row, "Fix and download", lambda: self._pick("fix"), kind="primary").pack(side="right", padx=(8, 0))
+        button(row, "Let me rename them", lambda: self._pick("review"), kind="secondary").pack(side="right",
+                                                                                             padx=(8, 0))
+        button(row, "Cancel", lambda: self._pick(None), kind="ghost", width=80).pack(side="right")
         box = ctk.CTkFrame(card, fg_color=T.SURFACE, corner_radius=10, border_width=1, border_color=T.BORDER)
         box.pack(fill="x")
+        rows = []
         for i, it in enumerate(items[:self.SHOWN]):
             row = ctk.CTkFrame(box, fg_color="transparent")
             row.pack(fill="x", padx=14, pady=(10 if i == 0 else 4, 0))
+            rows.append(row)
             typed = f"{it.filename.strip() or '(empty)'}.{E.final_ext(it.settings)}"
             ctk.CTkLabel(row, text=ellipsize(typed, 70), font=T.font(13), text_color=T.MUTED, anchor="w").pack(
                 fill="x")
@@ -133,19 +142,22 @@ class NameDialog(ctk.CTkToplevel):
             reason = it.name_problems[0].split(";")[0]
             ctk.CTkLabel(row, text=reason, font=T.font(12), text_color=T.WARN, anchor="w", justify="left",
                          wraplength=width - 90).pack(fill="x")
-        if n > self.SHOWN:
-            ctk.CTkLabel(box, text=f"and {n - self.SHOWN} more…", font=T.font(13), text_color=T.MUTED,
-                         anchor="w").pack(fill="x", padx=14, pady=(6, 0))
-        ctk.CTkFrame(box, fg_color="transparent", height=10).pack()
-        row = ctk.CTkFrame(card, fg_color="transparent")
-        row.pack(fill="x", pady=(16, 0))
-        button(row, "Fix and download", lambda: self._pick("fix"), kind="primary").pack(side="right", padx=(8, 0))
-        button(row, "Let me rename them", lambda: self._pick("review"), kind="secondary").pack(side="right",
-                                                                                             padx=(8, 0))
-        button(row, "Cancel", lambda: self._pick(None), kind="ghost", width=80).pack(side="right")
+        more = ctk.CTkLabel(box, text="", font=T.font(13), text_color=T.MUTED, anchor="w")
+
+        def show_more():
+            hidden = n - len(rows)
+            if hidden:
+                more.configure(text=f"and {hidden} more…")
+                more.pack(fill="x", padx=14, pady=(6, 0))
+        show_more()
+        ctk.CTkFrame(box, fg_color="transparent", height=10).pack(side="bottom")
         self.protocol("WM_DELETE_WINDOW", lambda: self._pick(None))
         self.bind("<Escape>", lambda e: self._pick(None))
-        self.update_idletasks()
+        # a short screen (or big text scaling) fits fewer names: drop the last ones until the dialog fits
+        room = fit_screen(self, width, 100000)[1]
+        while len(rows) > 1 and req_height(self) > room:
+            rows.pop().destroy()
+            show_more()
         center_on(self, parent, width, req_height(self))
         show_dialog(self)
 
@@ -356,6 +368,9 @@ class App:
             {"label": "Apply defaults to all", "command": self.apply_defaults_to_all},
             {"label": "Retry failed", "command": self.retry_failed},
             None,
+            {"label": "Export queue…", "command": self.export_queue},
+            {"label": "Import queue…", "command": self.import_queue},
+            None,
             {"label": "Clear finished", "command": self.clear_finished},
             {"label": "Remove all", "command": self.remove_all, "enabled": lambda: not busy()},
         ])
@@ -384,6 +399,88 @@ class App:
             self.log("error", "Couldn't open a private window", str(ex))
             return
         self.log("info", "Opening a private window", "its videos and settings are not kept")
+
+    # ---- Queue > Export / Import: the videos still to download, with their names and settings, in a file --------
+    def export_queue(self):
+        items = [it for it in self.items if it.status in PENDING]
+        if not items:
+            self.log("info", "Nothing to export", "the queue has no videos still to download")
+            return
+        stamp = time.strftime("%Y-%m-%d")
+        path = filedialog.asksaveasfilename(
+            parent=self.root, title="Export queue", defaultextension=".json",
+            initialfile=f"YouTube Downloader queue {stamp}.json", initialdir=self.outdir,
+            filetypes=[("YouTube Downloader queue", "*.json"), ("All files", "*.*")])
+        if not path:
+            return
+        data = {"app": APP_NAME, "kind": "queue", "version": 1, "app_version": VERSION,
+                "exported": time.strftime("%Y-%m-%d %H:%M:%S"), "outdir": self.outdir,
+                "items": [to_dict(it) for it in items]}
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, path)
+        except OSError as ex:
+            self.log("error", "Couldn't export the queue", str(ex))
+            return
+        n = len(items)
+        self.log("ok", f"Exported {n} video{'s' if n != 1 else ''}", os.path.normpath(path))
+
+    def import_queue(self):
+        path = filedialog.askopenfilename(
+            parent=self.root, title="Import queue", initialdir=self.outdir,
+            filetypes=[("YouTube Downloader queue", "*.json"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            rows = data["items"]
+        except Exception as ex:
+            self.log("error", "Couldn't import the queue", f"not a queue file: {ex}")
+            return
+        have = {(it.url, it.filename) for it in self.items}
+        uids = {it.uid for it in self.items}
+        new, skipped, bad = [], 0, 0
+        for d in rows:
+            try:
+                it = from_dict(d)
+            except Exception:
+                bad += 1
+                continue
+            if (it.url, it.filename) in have:
+                skipped += 1  # already in the queue (imported twice)
+                continue
+            if it.uid in uids:
+                it.uid = Item(it.url).uid
+            have.add((it.url, it.filename))
+            uids.add(it.uid)
+            new.append(it)
+        folder = data.get("outdir")
+        if (new and folder and os.path.isdir(folder)
+                and os.path.normcase(os.path.normpath(folder)) != os.path.normcase(self.outdir)):
+            if ChoiceDialog.ask(self.root, "Save folder",
+                                f"These videos were going to be saved in {folder}. Save them there?\n"
+                                f"(Now: {self.outdir})",
+                                [("Keep the current folder", False, "ghost"),
+                                 ("Use that folder", True, "primary")], width=520):
+                self.outdir = os.path.normpath(folder)
+                self.update_folder_label()
+                self.log("info", "Save folder changed", self.short_outdir())
+                self.save()
+        with self.lock:
+            self.items.extend(new)
+        unread = [it for it in new if it.info is None]
+        when = f"exported {data['exported']}" if data.get("exported") else os.path.basename(path)
+        extra = [f"{skipped} already in the queue"] if skipped else []
+        extra += [f"{bad} unreadable"] if bad else []
+        self.log("ok" if new else "info", f"Imported {len(new)} video{'s' if len(new) != 1 else ''}",
+                 ", ".join([when] + extra))
+        self.queue.schedule_layout()
+        self.refresh_queue_header()
+        self.schedule_names()
+        self._load(unread)
 
     def build_layout(self):
         main = self.main = ctk.CTkFrame(self.root, fg_color="transparent")

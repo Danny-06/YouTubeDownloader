@@ -97,6 +97,9 @@ GUIDE = [
         "File > New private window (Ctrl+Shift+N) opens a second window whose videos and settings are not kept: it "
         "starts empty and saves nothing, and closing it deletes its partly downloaded files. Finished downloads stay "
         "in the save folder.",
+        "Queue > Export queue… saves the videos still to download, with their names, settings, cuts and the save "
+        "folder, in a file (named with today's date). Queue > Import queue… adds them back, in any window, also a "
+        "private one, so a private window's queue can be downloaded later.",
     ]),
     ("Keyboard", [
         "Ctrl+Enter: download all  ·  Ctrl+Shift+N: private window  ·  Ctrl+D: dark mode  ·  Alt+F / Q / V / H: open a menu  ·  F1: this guide",
