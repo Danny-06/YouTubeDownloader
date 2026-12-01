@@ -48,8 +48,13 @@ GUIDE = [
         "as files next to it (name.es.srt), in SRT, WebVTT or ASS. Audio gets files only. Only subtitles the creator "
         "uploaded are offered: YouTube's automatic ones are never downloaded. In the defaults, tick your preferred "
         "languages: new videos that have them get them ticked. With a cut, the subtitles are cut too.",
-        "Quality: only the resolutions the video really has. Format: MP4 · H.264 plays everywhere; MKV and "
+        "Quality: only the resolutions the video really has, named like the sites do: an upright reel or short of "
+        "720x1280 is 720p. Instagram reels come in 1080p (newer ones), 720p, 480p or 360p; the defaults for "
+        "Instagram and {X} list those. Format: MP4 · H.264 plays everywhere; MKV and "
         "WebM keep the highest quality. For audio: MP3, M4A, Opus, WAV or FLAC.",
+        "When a video has its quality only in H.264 (Instagram, {X}, some YouTube videos) and WebM is chosen, it's "
+        "converted: to AV1 on the graphics card when it has an AV1 encoder (NVIDIA RTX 40 and newer), which takes "
+        "seconds, else to VP9 on the processor. Exact cuts are re-encoded on the graphics card too when it can.",
         "Cover (audio only): the video thumbnail as cover art, so players like VLC show a picture. 16:9 cuts off black "
         "bars, Square also crops to the middle, and Original keeps YouTube's picture as it is.",
         "Thumbnail: click the picture on a card (or right-click the card) to choose your own image instead of YouTube's. "

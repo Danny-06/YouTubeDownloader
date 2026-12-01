@@ -655,9 +655,28 @@ def fetch_video(url, cancelled=None):
     return video_info(read_raw(url, cancelled), url)
 
 
+def short_side(f):
+    """A format's quality as sites name it: the 16:9 frame it fits in, upright or not. A 720x1280 reel is 720p (not
+    1280p), a 1920x888 film 1080p (not 888p), 1440x1080 is 1080p."""
+    w, h = f.get("width"), f.get("height")
+    if not (w and h):
+        return h
+    short, long = min(w, h), max(w, h)
+    return max(short, round(long * 9 / 16))
+
+
+def is_portrait(raw):
+    """Whether the video stands upright (reels, shorts): its biggest format is taller than wide."""
+    sized = [f for f in (raw or {}).get("formats") or [] if f.get("width") and f.get("height")]
+    if not sized:
+        return False
+    big = max(sized, key=lambda f: f["width"] * f["height"])
+    return big["height"] > big["width"]
+
+
 def video_info(info, url):
     formats = info.get("formats") or []
-    heights = sorted({f["height"] for f in formats if f.get("vcodec") not in (None, "none") and f.get("height")},
+    heights = sorted({short_side(f) for f in formats if f.get("vcodec") not in (None, "none") and short_side(f)},
                      reverse=True)
     vid = info.get("id") or ""
     return VideoInfo(
@@ -816,20 +835,20 @@ class CutPP(PostProcessor):
                 if has_sound:
                     run_ffmpeg(["-i", src, *cut_at, "-map", "0:a:0", "-vn", "-c", "copy", sound], None, None,
                                self.cancelled)
-                args = ["-ss", f"{c.start:.3f}", "-i", src]
-                if has_sound:
-                    args += ["-i", sound]
-                args += ["-t", f"{c.length:.3f}", "-map_chapters", "-1", "-map_metadata", "0", "-map", "0:v:0"]
-                if has_sound:
-                    args += ["-map", "1:a:0", "-c:a", "copy"]
-                if ext.lower() == ".webm" or self.vp9:
-                    args += ["-c:v", "libvpx-vp9", "-crf", "31", "-b:v", "0", "-deadline", "realtime",
-                             "-cpu-used", "8", "-row-mt", "1"]
-                else:
-                    args += ["-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p"]
-                if ext.lower() in (".mp4", ".m4a", ".mov"):
-                    args += ["-movflags", "+faststart"]
-                run_ffmpeg(args + [dst], c.length, self.progress, self.cancelled)
+                def build(pre, enc):
+                    args = [*pre, "-ss", f"{c.start:.3f}", "-i", src]
+                    if has_sound:
+                        args += ["-i", sound]
+                    args += ["-t", f"{c.length:.3f}", "-map_chapters", "-1", "-map_metadata", "0", "-map", "0:v:0"]
+                    if has_sound:
+                        args += ["-map", "1:a:0", "-c:a", "copy"]
+                    args += enc
+                    if ext.lower() in (".mp4", ".m4a", ".mov"):
+                        args += ["-movflags", "+faststart"]
+                    return args
+                # on the graphics card when it can (decoding too), else on the processor (see ENCODERS)
+                kind = "webm" if ext.lower() == ".webm" or self.vp9 else "h264"
+                run_encodes(encoders(kind), build, c.length, self.progress, self.cancelled, dst, "")
                 trim_sound_before_picture(dst)  # (a safety net: nothing to do when the above worked)
         except DownloadCancelled:
             raise
@@ -985,7 +1004,7 @@ def needs_vp9_conversion(raw, s):
     cap = 10 ** 6 if s.quality == "Best" else int(s.quality.rstrip("p"))
     best_vp9 = best_any = 0
     for f in (raw or {}).get("formats") or []:
-        vcodec, h = f.get("vcodec"), f.get("height") or 0
+        vcodec, h = f.get("vcodec"), short_side(f) or 0
         if vcodec is None and "/tweet_video/" in (f.get("url") or ""):  # an X GIF: H.264, size not given
             vcodec, h = "avc1", h or 1
         vcodec = vcodec or "none"
@@ -1056,9 +1075,70 @@ def stream_codecs(path):
     return v, a
 
 
+# Picture encoders for re-encoding (WebM conversion, exact cuts), first choice first: the graphics card's (NVIDIA:
+# 15-30x faster, decoding there too), when it works on this PC, else the processor's. (label, hw encoder, args)
+# Settings measured 2026-12-01 to give about the same size and SSIM as the processor's.
+ENCODERS = {
+    "webm": [("AV1", "av1_nvenc", ["-c:v", "av1_nvenc", "-preset", "p7", "-tune", "hq", "-rc", "vbr", "-cq", "34",
+                                   "-b:v", "0", "-pix_fmt", "yuv420p"]),
+             # (tile columns + all threads: 2.5x faster than without, same file)
+             ("VP9", "", ["-c:v", "libvpx-vp9", "-crf", "34", "-b:v", "0", "-deadline", "realtime", "-cpu-used", "6",
+                          "-row-mt", "1", "-tile-columns", "2", "-threads", str(os.cpu_count() or 4),
+                          "-pix_fmt", "yuv420p"])],
+    "h264": [("H.264", "h264_nvenc", ["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "24",
+                                      "-b:v", "0", "-pix_fmt", "yuv420p"]),
+             ("H.264", "", ["-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p"])],
+}
+HW_DECODE = {"av1_nvenc": ["-hwaccel", "cuda"], "h264_nvenc": ["-hwaccel", "cuda"]}  # (falls back to the processor)
+_hw_ok = {}
+
+
+def hw_encoder_works(enc):
+    """Whether this graphics card encoder works on this PC (NVENC AV1 needs an RTX 40 or newer). Tried once."""
+    if enc not in _hw_ok:
+        import subprocess
+
+        args = next(a for kind in ENCODERS.values() for _, e, a in kind if e == enc)
+        flags = 0x08000000 if sys.platform == "win32" else 0
+        try:
+            r = subprocess.run([find_ffmpeg() or "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-f",
+                                "lavfi", "-i", "color=black:s=320x240:d=0.3", *args, "-f", "null", "-"],
+                               capture_output=True, timeout=30, creationflags=flags)
+            _hw_ok[enc] = r.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            _hw_ok[enc] = False
+    return _hw_ok[enc]
+
+
+def encoders(kind):
+    """[(label, args before -i, encoder args)] to try in turn for this kind ("webm" or "h264")."""
+    return [(label, HW_DECODE.get(hw, []), args) for label, hw, args in ENCODERS[kind]
+            if not hw or hw_encoder_works(hw)]
+
+
+def run_encodes(tries, build, length, progress, cancelled, dst, text):
+    """Run ffmpeg with each (label, pre, enc) of tries until one works; build(pre, enc) gives its args (without
+    dst). The graphics card can refuse (busy, driver): the next one, the processor's, then does it."""
+    for n, (label, pre, enc) in enumerate(tries):
+        report = (lambda f, t=text.format(label): progress(f, t)) if progress and "{}" in text else progress
+        try:
+            run_ffmpeg(build(pre, enc) + [dst], length, report, cancelled)
+            return
+        except DownloadCancelled:
+            raise
+        except Exception:
+            try:
+                os.remove(dst)
+            except OSError:
+                pass
+            if n == len(tries) - 1:
+                raise
+
+
 class ToVP9PP(PostProcessor):
-    """WebM from an H.264 download (see needs_vp9_conversion): the picture converted to VP9 (or only moved over when
-    the cut already made it VP9), Opus sound copied (converted when it is something else)."""
+    """WebM from an H.264 download (see needs_vp9_conversion): the picture converted to AV1 on the graphics card or
+    VP9 on the processor (or only moved over when the cut already made it VP9), Opus sound copied (converted when it
+    is something else)."""
 
     def __init__(self, downloader, progress=None, cancelled=None):
         super().__init__(downloader)
@@ -1069,24 +1149,21 @@ class ToVP9PP(PostProcessor):
         root, ext = os.path.splitext(src)
         dst = f"{root}.vp9.webm" if ext.lower() == ".webm" else f"{root}.webm"
         v, a = stream_codecs(src)
-        args = ["-i", src, "-map", "0:v:0?", "-map", "0:a:0?", "-map_metadata", "0", "-map_chapters", "-1"]
-        if v and v.lower() in ("vp9", "av1"):
-            args += ["-c:v", "copy"]
-        else:
-            args += ["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-deadline", "good", "-cpu-used", "4",
-                     "-row-mt", "1", "-tile-columns", "2", "-pix_fmt", "yuv420p"]
-        args += ["-c:a", "copy"] if (a or "").lower() in ("opus", "vorbis") else ["-c:a", "libopus", "-b:a", "160k"]
-        report = (lambda f: self.progress(f, "Converting to VP9…")) if self.progress else None
+        sound = ["-c:a", "copy"] if (a or "").lower() in ("opus", "vorbis") else ["-c:a", "libopus", "-b:a", "160k"]
+        # AV1 on the graphics card (about 30x faster than the old VP9 "good" setting, same size, a little sharper);
+        # else VP9 in libvpx's realtime mode (about 16x faster at the same size)
+        tries = [("WebM", [], ["-c:v", "copy"])] if v and v.lower() in ("vp9", "av1") else encoders("webm")
+
+        def build(pre, enc):
+            return [*pre, "-i", src, "-map", "0:v:0?", "-map", "0:a:0?", "-map_metadata", "0", "-map_chapters", "-1",
+                    *enc, *sound]
+        report = self.progress and (lambda f, t: self.progress(f, t))
         try:
-            run_ffmpeg(args + [dst], info.get("duration"), report, self.cancelled)
+            run_encodes(tries, build, info.get("duration"), report, self.cancelled, dst, "Converting to {}…")
         except DownloadCancelled:
             raise
         except Exception as ex:
-            try:
-                os.remove(dst)
-            except OSError:
-                pass
-            raise RuntimeError(f"Converting to VP9 failed: {ex}")
+            raise RuntimeError(f"Converting to WebM failed: {ex}")
         os.remove(src)
         if dst.endswith(".vp9.webm"):
             os.replace(dst, src)
@@ -1141,7 +1218,7 @@ def trim_sound_before_picture(path):
     return True
 
 
-def build_options(s, outdir, filename, cut=None, vp9_conversion=False):
+def build_options(s, outdir, filename, cut=None, vp9_conversion=False, portrait=False):
     opts = base_options()
     opts.update({
         "outtmpl": os.path.join(outdir, filename + ".%(ext)s"),
@@ -1177,7 +1254,8 @@ def build_options(s, outdir, filename, cut=None, vp9_conversion=False):
         return opts
 
     container = final_ext(s)
-    h = "" if s.quality == "Best" else f"[height<={s.quality.rstrip('p')}]"
+    # the quality is the short side: an upright video's is its width (yt-dlp's res sort already means the short side)
+    h = "" if s.quality == "Best" else f"[{'width' if portrait else 'height'}<={s.quality.rstrip('p')}]"
     res = "res" if s.quality == "Best" else f"res:{s.quality.rstrip('p')}"
     if s.video_format == "MP4 · H.264":
         sort = [res, "vcodec:h264", "aext:m4a"]
@@ -1813,9 +1891,9 @@ def download(url, s, outdir, filename, key, progress_hook=None, pp_hook=None, cu
     return finish(f, filename, pp_hook, cut_progress, cancelled)
 
 
-def _make_ydl(s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, convert):
+def _make_ydl(s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, convert, portrait=False):
     """The YoutubeDL with every option and post-processing step of this download (both halves build the same)."""
-    opts = build_options(s, tmp, "media", cut, convert)
+    opts = build_options(s, tmp, "media", cut, convert, portrait)
     # app files deleted mid-download (temp cleaners) are put back before ffmpeg merges or converts
     repair = lambda d: selfrepair.check() if d.get("status") in ("finished", "started") else selfrepair.ensure()  # noqa: E731
     opts["progress_hooks"] = [repair] + ([progress_hook] if progress_hook else [])
@@ -1850,7 +1928,7 @@ def _make_ydl(s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, conv
 def _download_streams(raw, s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, convert):
     """Download and merge only: the post-processing steps are taken out (finish() runs them). yt-dlp's own
     fixes and the merge run here (they come with the download, not from the post-processing list)."""
-    with _make_ydl(s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, convert) as ydl:
+    with _make_ydl(s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, convert, is_portrait(raw)) as ydl:
         held = _HoldPP(ydl)  # the full info where processing would start (the result keeps only the file name)
         ydl._pps["post_process"], ydl._pps["after_move"] = [held], []
         raw = copy.deepcopy(raw)

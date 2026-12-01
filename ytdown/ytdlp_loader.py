@@ -117,7 +117,11 @@ def restart(*args):
     import subprocess
 
     if getattr(sys, "frozen", False):
-        subprocess.Popen([sys.executable, *args], close_fds=True)
+        # a copy started from inside this one would reuse this copy's unpacked _MEI folder (PyInstaller passes it on
+        # in the environment): closing this one then can't delete it ("Failed to remove temporary directory") or
+        # takes files away from the other. Reset: the new copy unpacks its own folder, as if started by hand
+        env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
+        subprocess.Popen([sys.executable, *args], close_fds=True, env=env)
     else:
         subprocess.Popen([sys.executable, os.path.join(app_dir(), "ytdl_app.py"), *args], close_fds=True)
 

@@ -366,7 +366,7 @@ def fetch_source(url):
 
     # Low resolution is plenty for a preview and keeps seeking fast; prefer H.264 (cheap to decode).
     def vkey(f):
-        h = f.get("height") or 0
+        h = E.short_side(f) or 0  # (an upright reel's 360x640 is the 360p one)
         return (abs(h - 360) if 0 < h <= 480 else 1000 + h, 0 if (f.get("vcodec") or "").startswith("avc") else 1)
     video = min(videos, key=vkey) if videos else None
     if video is None:  # only streamed in pieces (HLS) or otherwise unreadable here: a small copy is downloaded

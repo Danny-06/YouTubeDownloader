@@ -59,6 +59,10 @@ SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
 PAUSE = (5.0, 10.0)  # seconds between two downloads, what yt-dlp recommends for YouTube
 CANCELLED = "Cancelled. Retry continues where it stopped."
 DEFAULT_QUALITIES = ("Best", "2160p", "1440p", "1080p", "720p", "480p", "360p")
+# what the posts have (the short side: a 720x1280 reel is 720p). Instagram reels: 1080p (newer ones), 720p,
+# 480p / 360p, all H.264; X: up to 1080p
+SITE_QUALITIES = {"youtube": DEFAULT_QUALITIES, "instagram": ("Best", "1080p", "720p", "480p", "360p"),
+                  "x": ("Best", "1080p", "720p", "480p", "360p")}
 DEFAULT_SITES = ("youtube", "x", "instagram")  # each has its own defaults; YouTube's serve other sites too
 
 
@@ -1104,7 +1108,12 @@ class App:
         for i in range(len(values), len(self.seg_values)):  # (it keeps a dropped button's column stretching)
             self.mode_seg.grid_columnconfigure(i, weight=0, minsize=0)
         self.mode_seg.set(self.seg_values.get(d.mode, "Video"))
-        self.d_quality.set(d.quality)
+        qualities = SITE_QUALITIES.get(site, DEFAULT_QUALITIES)
+        if d.quality not in qualities:  # (e.g. 2160p copied from YouTube's: above all the site has, so Best)
+            n = int(d.quality.rstrip("p")) if d.quality.rstrip("p").isdigit() else 0
+            fits = [q for q in qualities[1:] if int(q.rstrip("p")) <= n]
+            d.quality = fits[0] if fits and n <= int(qualities[1].rstrip("p")) else "Best"
+        self.d_quality.set_values(qualities, d.quality)
         self.d_format.set(d.video_format)
         self.d_aformat.set(d.audio_format)
         self.d_aquality.set(d.audio_quality)
@@ -1435,7 +1444,7 @@ class App:
         self.call_soon(self._queue_finished)
 
     def _pause(self):
-        """Wait a bit before the next download, so YouTube doesn't take us for a bot. False: there's none, or
+        """Wait a bit before the next download, so the site (YouTube, X, Instagram) doesn't take us for a bot. False: there's none, or
         cancelled."""
         end, shown = time.monotonic() + random.uniform(*PAUSE), None
         while True:
@@ -1448,7 +1457,8 @@ class App:
                 return True
             if (it, int(left)) != shown:
                 shown = (it, int(left))
-                self.call_soon(self._waiting, it, f"Waiting {int(left) + 1} s, to go easy on YouTube")
+                site = E.site_name(E.site_of(it.url)) or "the site"
+                self.call_soon(self._waiting, it, f"Waiting {int(left) + 1} s, to go easy on {site}")
             time.sleep(0.1)
 
     def _waiting(self, it, text):
@@ -1494,7 +1504,7 @@ class App:
                      "VideoRemuxer": "Changing container…", "EmbedThumbnail": "Adding cover art…",
                      "Metadata": "Writing tags…", "SourceTags": "Writing tags…",
                      "VideoThumb": "Adding thumbnail…", "Cut": "Cutting…",
-                     "ToVP9": "Converting to VP9…", "Subs": "Adding subtitles…"}.get(d.get("postprocessor"))
+                     "ToVP9": "Converting to WebM…", "Subs": "Adding subtitles…"}.get(d.get("postprocessor"))
             if label:
                 self.call_soon(self._processing, it, label)
 
