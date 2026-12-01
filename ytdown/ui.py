@@ -59,6 +59,7 @@ SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
 PAUSE = (5.0, 10.0)  # seconds between two downloads, what yt-dlp recommends for YouTube
 CANCELLED = "Cancelled. Retry continues where it stopped."
 DEFAULT_QUALITIES = ("Best", "2160p", "1440p", "1080p", "720p", "480p", "360p")
+DEFAULT_SITES = ("youtube", "x", "instagram")  # each has its own defaults; YouTube's serve other sites too
 
 
 def load_settings():
@@ -168,8 +169,20 @@ class App:
         arrows_leave_selection(root)
         s = load_settings()
         fields = E.Settings.__dataclass_fields__
-        self.defaults = E.Settings(**{k: v for k, v in (s.get("defaults") or {}).items() if k in fields})
-        self.defaults.audio_lang = None
+
+        def saved_settings(d):
+            st = E.Settings(**{k: v for k, v in (d or {}).items() if k in fields})
+            st.audio_lang = None
+            return st
+        # each site has its own defaults; YouTube's also serve any other site. X and Instagram start as a copy of them
+        self.site_defaults = {"youtube": saved_settings(s.get("defaults"))}
+        saved = s.get("site_defaults") or {}
+        for site in E.SOCIAL:
+            st = saved_settings(saved[site]) if saved.get(site) else self.site_defaults["youtube"].copy()
+            if st.mode == E.CHAPTERS_ONLY:  # posts have no chapters
+                st.mode = "Video + audio"
+            self.site_defaults[site] = st
+        self.defaults_site = s.get("defaults_site") if s.get("defaults_site") in self.site_defaults else "youtube"
         self.outdir = s.get("outdir") if s.get("outdir") and os.path.isdir(s.get("outdir")) else default_download_dir()
         self.dark = tk.BooleanVar(value=s.get("dark", True))
         self.log_open = tk.BooleanVar(value=s.get("log_open", True))
@@ -480,11 +493,16 @@ class App:
         side.columnconfigure(0, weight=1)
         pad = {"padx": 18}
 
-        ctk.CTkLabel(side, text="Defaults for new videos", font=T.font(15, "bold"), text_color=T.TEXT,
-                     anchor="w").grid(row=0, column=0, sticky="ew", pady=(12, 8), **pad)
+        head = ctk.CTkFrame(side, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", pady=(10, 6), **pad)
+        ctk.CTkLabel(head, text="Defaults for", font=T.font(15, "bold"), text_color=T.TEXT, anchor="w").pack(
+            side="left")
+        self.d_site = Dropdown(head, [(k, E.SITE_NAMES[k]) for k in DEFAULT_SITES], self.defaults_site,
+                               command=self._default_site, width=150, height=30)
+        self.d_site.pack(side="right")
 
-        seg_values = {"Video + audio": "Video", "Video only": "No audio", "Audio only": "Audio",
-                      E.CHAPTERS_ONLY: "Chapters"}
+        seg_values = self.seg_values = {"Video + audio": "Video", "Video only": "No audio", "Audio only": "Audio",
+                                        E.CHAPTERS_ONLY: "Chapters"}
         self.seg_map = {v: k for k, v in seg_values.items()}
         self.mode_seg = ctk.CTkSegmentedButton(side, values=list(seg_values.values()), command=self._default_mode,
                                                font=T.font(12), height=32, corner_radius=8,
@@ -545,8 +563,8 @@ class App:
         self.subs_btn = button(checks, "", self._defaults_subtitles, kind="secondary", height=28,
                                image=icon("subtitles", 15, T.TEXT), compound="left", anchor="w")
         self.subs_btn.pack(fill="x", pady=(6, 0))
-        button(side, "Apply to all in queue", self.apply_defaults_to_all, kind="secondary", height=32).grid(
-            row=15, column=0, sticky="ew", pady=(2, 0), **pad)
+        self.apply_btn = button(side, "", self.apply_defaults_to_all, kind="secondary", height=32)
+        self.apply_btn.grid(row=15, column=0, sticky="ew", pady=(2, 0), **pad)
 
         ctk.CTkFrame(side, fg_color=T.BORDER, height=1).grid(row=16, column=0, sticky="ew", pady=10, **pad)
         ctk.CTkLabel(side, text="Save to", font=T.font(13), text_color=T.MUTED, anchor="w", height=18).grid(
@@ -572,7 +590,7 @@ class App:
         self.cancel_btn.configure(state="disabled")
 
         self.update_folder_label()
-        self.refresh_default_fields()
+        self._show_site_defaults()
 
     def _side_scroll_area(self, panel):
         """A frame in panel that scrolls (wheel or bar) when it's taller than the room it has. The bar only shows
@@ -715,11 +733,11 @@ class App:
     def add_video(self, url, title="", channel="", duration=0, video_id="", layout=True, info=None):
         """info: what's already known about it (then nothing is asked until it's downloaded or cut)."""
         it = Item(url, title, channel, duration, video_id)
-        it.settings = self.defaults.copy()
+        it.settings = self.defaults_for(url).copy()
         fit_site(it)
         if info is not None:
             it.info, it.status = info, "ready"
-            it.settings.quality = pick_quality(self.defaults.quality, info.heights)
+            it.settings.quality = pick_quality(self.defaults_for(url).quality, info.heights)
         with self.lock:
             self.items.append(it)
         if info is None:
@@ -740,7 +758,7 @@ class App:
             n = Item(url, info.title, info.channel, info.duration, info.video_id)
             n.settings = it.settings.copy()
             n.info, n.status = info, "ready"
-            n.settings.quality = pick_quality(self.defaults.quality, info.heights)
+            n.settings.quality = pick_quality(self.defaults_for(url).quality, info.heights)
             news.append(n)
         with self.lock:
             k = self.items.index(it)
@@ -762,7 +780,7 @@ class App:
     def _info_ready(self, it, info):
         it.info = info
         it.title = info.title
-        it.settings.quality = pick_quality(self.defaults.quality, info.heights)
+        it.settings.quality = pick_quality(self.defaults_for(it.url).quality, info.heights)
         fit_site(it)
         if not it.filename.strip():
             it.filename = E.safe_filename(info.title)
@@ -958,6 +976,37 @@ class App:
         self.cancel_btn.configure(state="normal" if running else "disabled")
 
     # ---- defaults panel -------------------------------------------------------------------
+    @property
+    def defaults(self):
+        """The defaults the panel shows (the site chosen at its top)."""
+        return self.site_defaults[self.defaults_site]
+
+    def defaults_for(self, url):
+        """The defaults a new card from this link starts with."""
+        return self.site_defaults.get(E.site_of(url)) or self.site_defaults["youtube"]
+
+    def _default_site(self, site):
+        self.defaults_site = site
+        self._show_site_defaults()
+        self.save()
+
+    def _show_site_defaults(self):
+        site, d = self.defaults_site, self.defaults
+        social = site in E.SOCIAL
+        values = [v for k, v in self.seg_values.items() if not (social and k == E.CHAPTERS_ONLY)]
+        self.mode_seg.configure(values=values)
+        for i in range(len(values), len(self.seg_values)):  # (it keeps a dropped button's column stretching)
+            self.mode_seg.grid_columnconfigure(i, weight=0, minsize=0)
+        self.mode_seg.set(self.seg_values.get(d.mode, "Video"))
+        self.d_quality.set(d.quality)
+        self.d_format.set(d.video_format)
+        self.d_aformat.set(d.audio_format)
+        self.d_aquality.set(d.audio_quality)
+        self.d_cover.set(d.cover)
+        self.d_chformat.set(d.chapters_format)
+        self.tags_var.set(d.tags)
+        self.refresh_default_fields()
+
     def _default_mode(self, value):
         self.defaults.mode = self.seg_map[value]
         self.refresh_default_fields()
@@ -987,7 +1036,7 @@ class App:
 
     def _defaults_subtitles(self):
         PopupMenu.close_current()
-        if SubtitlesDialog.ask(self.root, self.defaults, None, "Defaults for new videos"):
+        if SubtitlesDialog.ask(self.root, self.defaults, None, "Defaults for new YouTube videos"):
             self.refresh_default_fields()
             self.save()
 
@@ -1014,6 +1063,12 @@ class App:
         self.chapters_help.configure(text=CHAPTER_FORMAT_HELP.get(self.defaults.chapters_format, "") +
                                      "\n\nNothing is downloaded. With a cut: the chapters in it, timed from its start.")
         self.checks.grid_remove() if chapters else self.checks.grid()
+        social = self.defaults_site in E.SOCIAL  # posts have neither chapters nor subtitles
+        for b in (self.chapters_btn, self.subs_btn):
+            b.pack_forget()
+            if not social:
+                b.pack(fill="x", pady=(6, 0))
+        self.apply_btn.configure(text=f"Apply to {E.SITE_NAMES[self.defaults_site]} videos in queue")
         self.chapters_btn.configure(text=defaults_chapters_label(self.defaults))
         self.subs_btn.configure(text=defaults_subtitles_label(self.defaults))
         self.format_help.configure(text=E.VIDEO_FORMAT_HELP.get(self.defaults.video_format, ""))
@@ -1024,6 +1079,8 @@ class App:
         d, n = self.defaults, 0
         for it in self.items:
             if it.status not in ("ready", "failed", "cancelled", "queued", "fetching", "blocked"):
+                continue
+            if self.defaults_for(it.url) is not d:  # only the cards of the site the panel shows
                 continue
             s = it.settings
             s.mode, s.video_format, s.audio_format, s.audio_quality, s.tags, s.cover, s.chapters = (
@@ -1037,7 +1094,7 @@ class App:
                 it.card.refresh_controls()
             n += 1
         self.schedule_names()
-        self.log("info", f"Applied defaults to {n} video{'s' if n != 1 else ''}")
+        self.log("info", f"Applied the {E.SITE_NAMES[self.defaults_site]} defaults to {n} video{'s' if n != 1 else ''}")
 
     def update_folder_label(self):
         self.folder_label.configure(text=self.short_outdir())
@@ -1648,10 +1705,15 @@ class App:
             self.on_close(ask=False, then=lambda: ytdlp_loader.restart(*(["--private"] if self.private else [])))
 
     def save(self):
-        if not hasattr(self, "defaults") or self.private:
+        if not hasattr(self, "site_defaults") or self.private:
             return
+
+        def plain(st):
+            return {k: v for k, v in st.__dict__.items() if k != "audio_lang"}
         save_settings({
-            "defaults": {k: v for k, v in self.defaults.__dict__.items() if k != "audio_lang"},
+            "defaults": plain(self.site_defaults["youtube"]),  # (where earlier versions keep their one set)
+            "site_defaults": {site: plain(self.site_defaults[site]) for site in E.SOCIAL},
+            "defaults_site": self.defaults_site,
             "outdir": self.outdir,
             "logins": dict(E.logins),
             "dark": self.dark.get(),

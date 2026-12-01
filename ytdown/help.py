@@ -55,7 +55,9 @@ GUIDE = [
         "Save video info in the file: writes the title, the video's link, the original title, and the channel's "
         "name, @handle, link and ID into the file's tags. They are also in its comment, which most players show.",
         "Audio: for videos with dubbed tracks, the language to keep.",
-        "The Defaults panel on the right is used for new videos; Apply to all in queue copies it onto every card.",
+        "The Defaults panel on the right is used for new videos. YouTube, X and Instagram each have their own: choose "
+        "the site at its top (other sites use YouTube's). Apply to … videos in queue copies them onto that site's "
+        "cards.",
     ]),
     ("Playlists", [
         "A playlist opens a window where you tick the videos you want. Filter by title, or show only available "
