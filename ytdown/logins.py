@@ -34,17 +34,18 @@ class LoginsDialog(ctk.CTkToplevel):
 
     def __init__(self, parent, logins):
         super().__init__(parent, fg_color=T.BG)
-        prepare_dialog(self, parent, "Sign-ins for X and Instagram")
+        x = E.site_name("x")  # X, or Twitter with View > Twitter bird and name
+        prepare_dialog(self, parent, f"Sign-ins for {x} and Instagram")
         self.resizable(False, False)
         self.result = None
         self.file = logins.get("file") or ""
         card = ctk.CTkFrame(self, fg_color="transparent")
         card.pack(fill="both", expand=True, padx=24, pady=(22, 18))
-        ctk.CTkLabel(card, text="Sign-ins for X and Instagram", font=T.font(17, "bold"), text_color=T.TEXT,
+        ctk.CTkLabel(card, text=f"Sign-ins for {x} and Instagram", font=T.font(17, "bold"), text_color=T.TEXT,
                      anchor="w").pack(fill="x")
-        ctk.CTkLabel(card, text="Instagram shows most posts, and X some (age-restricted, protected), only to people "
+        ctk.CTkLabel(card, text=f"Instagram shows most posts, and {x} some (age-restricted, protected), only to people "
                      "who are signed in. The app can use the sign-ins of your browser: be signed in to the site there. "
-                     "They're used for X and Instagram only, never for YouTube.\n\nChrome and Edge lock their "
+                     f"They're used for {x} and Instagram only, never for YouTube.\n\nChrome and Edge lock their "
                      "sign-ins, so they often can't be read: Firefox works best. Else export a cookies.txt file with "
                      "a browser extension and choose it here.",
                      font=T.font(13), text_color=T.MUTED, anchor="w", justify="left",

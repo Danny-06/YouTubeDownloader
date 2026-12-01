@@ -5,25 +5,28 @@ import tkinter.font as tkfont
 
 import customtkinter as ctk
 
+from . import engine as E
 from . import theme as T
 from .widgets import button, center_on, prepare_dialog, show_dialog
 
+# {X}: X's name as the app shows it (Twitter with View > Twitter bird and name for X posts)
 GUIDE = [
     ("Getting started", [
         "Paste a YouTube link in the box at the top and press Add (or Enter). A video, a playlist, a channel, or "
         "several links at once all work. Paste adds whatever is on the clipboard.",
         "Each video gets a card in the queue. Change what you like on the card, then press Download all.",
-        "The small tile at the top left of a card's picture shows where the video is from: YouTube, X or "
-        "Instagram. View > Twitter bird for X posts shows the blue bird instead of the X.",
+        "The small tile at the top left of a card's picture shows where the video is from: YouTube, {X} or "
+        "Instagram. View > Twitter bird and name for X posts shows the blue bird, and says Twitter in the app, "
+        "instead of the X.",
     ]),
-    ("X and Instagram", [
+    ("{X} and Instagram", [
         "Paste the link of a post (x.com/…/status/…, twitter.com, instagram.com/p/… or /reel/…). A post with "
         "several videos gets a card for each. Photos aren't downloaded, only videos.",
         "Posts have no title, so the name is the account's name and the first words of the text.",
         "Their cards have no Chapters or Subtitles buttons: these sites have neither. Cut, the formats, audio only "
         "and the thumbnail work as for YouTube.",
-        "X GIFs are short videos without sound: their cards are always Video only.",
-        "Instagram shows most posts, and X some, only to people who are signed in. In File > Sign-ins for X and "
+        "{X} GIFs are short videos without sound: their cards are always Video only.",
+        "Instagram shows most posts, and {X} some, only to people who are signed in. In File > Sign-ins for {X} and "
         "Instagram, choose the browser you're signed in with (Firefox works best: Chrome and Edge lock their "
         "sign-ins), or a cookies.txt file. They're never used for YouTube. Cards that couldn't load try again "
         "when you change it.",
@@ -55,7 +58,7 @@ GUIDE = [
         "Save video info in the file: writes the title, the video's link, the original title, and the channel's "
         "name, @handle, link and ID into the file's tags. They are also in its comment, which most players show.",
         "Audio: for videos with dubbed tracks, the language to keep.",
-        "The Defaults panel on the right is used for new videos. YouTube, X and Instagram each have their own: choose "
+        "The Defaults panel on the right is used for new videos. YouTube, {X} and Instagram each have their own: choose "
         "the site at its top (other sites use YouTube's). Apply to … videos in queue copies them onto that site's "
         "cards.",
     ]),
@@ -139,10 +142,11 @@ class GuideText(ctk.CTkFrame):
         self.text.tag_config("head", font=self._font(14, "bold"), spacing1=px(18), spacing3=px(6))
         self.text.tag_config("p", spacing2=px(2), spacing3=px(10))
         self.text.insert("end", "How to use YouTube Downloader\n", "title")
+        x = E.site_name("x")
         for title, paragraphs in GUIDE:
-            self.text.insert("end", title + "\n", "head")
+            self.text.insert("end", title.replace("{X}", x) + "\n", "head")
             for p in paragraphs:
-                self.text.insert("end", p + "\n", "p")
+                self.text.insert("end", p.replace("{X}", x) + "\n", "p")
         self.text.delete("end-1c")
         self.text.configure(state="disabled")
         self.paint()

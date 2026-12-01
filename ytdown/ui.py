@@ -186,7 +186,10 @@ class App:
         self.outdir = s.get("outdir") if s.get("outdir") and os.path.isdir(s.get("outdir")) else default_download_dir()
         self.dark = tk.BooleanVar(value=s.get("dark", True))
         self.log_open = tk.BooleanVar(value=s.get("log_open", True))
-        self.x_bird = tk.BooleanVar(value=bool(s.get("x_bird", False)))  # Twitter's bird on X cards instead of the X
+        # View > Twitter bird and name for X posts: Twitter's bird on X cards, and "Twitter" in the texts, instead of X
+        self.x_bird = tk.BooleanVar(value=bool(s.get("x_bird", False)))
+        E.twitter_name = self.x_bird.get()
+        self.signin_warned = set()  # sites whose refused sign-in was already told in the log
         self.preview_volume = float(s.get("preview_volume", 80))
         lg = s.get("logins") or {}
         E.logins.update(browser=lg.get("browser") or "", file=lg.get("file") or "")
@@ -221,6 +224,7 @@ class App:
 
         self.build_menu()
         self.build_layout()
+        self._show_x_name()
         self.apply_theme()
         self.refresh_queue_header()
         self.log("info", "Ready", f"Saving to {self.short_outdir()}")
@@ -332,6 +336,7 @@ class App:
     # ---- layout --------------------------------------------------------------------
     def build_menu(self):
         busy = lambda: bool(self.runner and self.runner.is_alive())  # noqa: E731
+        self.signins_entry = {"label": "", "command": self.choose_logins}  # (its label follows the X / Twitter name)
         self.menubar = MenuBar(self.root)
         self.menubar.add("File", [
             {"label": "New private window", "command": self.new_private_window, "accel": "Ctrl+Shift+N"},
@@ -340,7 +345,7 @@ class App:
             {"label": "Download all", "command": self.download_all, "accel": "Ctrl+Enter", "enabled": lambda: not busy()},
             {"label": "Cancel downloads", "command": self.cancel_all, "enabled": busy},
             None,
-            {"label": "Sign-ins for X and Instagram…", "command": self.choose_logins},
+            self.signins_entry,
             None,
             {"label": "Choose save folder…", "command": self.choose_folder},
             {"label": "Open save folder", "command": self.open_folder},
@@ -357,8 +362,7 @@ class App:
         self.menubar.add("View", [
             {"label": "Dark mode", "checked": self.dark, "command": self.apply_theme, "accel": "Ctrl+D"},
             {"label": "Activity log", "checked": self.log_open, "command": self.apply_log_visibility},
-            {"label": "Twitter bird for X posts", "checked": self.x_bird,
-             "command": lambda: (self.queue.schedule(), self.save())},
+            {"label": "Twitter bird and name for X posts", "checked": self.x_bird, "command": self.apply_x_name},
         ])
         self.menubar.add("Help", [
             {"label": "How to use", "command": self.show_guide, "accel": "F1"},
@@ -401,9 +405,8 @@ class App:
             pass
         ctk.CTkLabel(header, text=APP_NAME, font=T.font(22, "bold"), text_color=T.TEXT, anchor="w").grid(
             row=0, column=1, sticky="w")
-        ctk.CTkLabel(header, text="Videos from YouTube, X and Instagram: paste links, tune each video, download." if not self.private else
-                     "Private window: its videos and settings are not kept after it's closed.", font=T.font(13),
-                     text_color=T.MUTED, anchor="w").grid(row=1, column=1, sticky="w")
+        self.tagline = ctk.CTkLabel(header, text="", font=T.font(13), text_color=T.MUTED, anchor="w")
+        self.tagline.grid(row=1, column=1, sticky="w")
         if self.private:
             ctk.CTkLabel(header, text="Private", font=T.font(12, "bold"), text_color=T.ACCENT_TEXT,
                          fg_color=T.ACCENT_BG, corner_radius=8, height=24, width=64).grid(
@@ -420,8 +423,7 @@ class App:
         add.columnconfigure(0, weight=1)
         self.link_entry = ctk.CTkEntry(add, height=42, corner_radius=10, border_width=0,
                                        fg_color=T.FIELD, text_color=T.TEXT, font=T.font(14),
-                                       placeholder_text="Paste a link: YouTube (a video, a playlist or a channel), X "
-                                                        "or Instagram")
+                                       placeholder_text=self._placeholder())
         self.link_entry.grid(row=0, column=0, sticky="ew", padx=(12, 8), pady=12)
         click_anywhere(self.link_entry)
         self.link_entry.bind("<Return>", lambda e: self.add_from_entry())
@@ -497,7 +499,7 @@ class App:
         head.grid(row=0, column=0, sticky="ew", pady=(10, 6), **pad)
         ctk.CTkLabel(head, text="Defaults for", font=T.font(15, "bold"), text_color=T.TEXT, anchor="w").pack(
             side="left")
-        self.d_site = Dropdown(head, [(k, E.SITE_NAMES[k]) for k in DEFAULT_SITES], self.defaults_site,
+        self.d_site = Dropdown(head, [(k, E.site_name(k)) for k in DEFAULT_SITES], self.defaults_site,
                                command=self._default_site, width=150, height=30)
         self.d_site.pack(side="right")
 
@@ -782,6 +784,11 @@ class App:
         it.title = info.title
         it.settings.quality = pick_quality(self.defaults_for(it.url).quality, info.heights)
         fit_site(it)
+        for site in E.signin_refused - self.signin_warned:  # (once per site while the app is open)
+            self.signin_warned.add(site)
+            self.log("warn", f"{E.site_name(site)} refused the sign-in",
+                     "public posts are read without it. The account may be locked for now (check it in the "
+                     "browser), or the sign-in expired")
         if not it.filename.strip():
             it.filename = E.safe_filename(info.title)
         it.status = "ready"
@@ -928,9 +935,11 @@ class App:
         if got is None or got == E.logins:
             return
         E.logins.update(got)
+        E.signin_refused.clear()  # (a new sign-in gets its own chance)
+        self.signin_warned.clear()
         self.save()
         again = [it for it in self.items if E.site_of(it.url) in E.SOCIAL and it.status in ("unavailable", "blocked")]
-        self.log("info", "Sign-ins for X and Instagram", describe_logins(E.logins) +
+        self.log("info", f"Sign-ins for {E.site_name('x')} and Instagram", describe_logins(E.logins) +
                  (f"; loading {len(again)} video{'s' if len(again) != 1 else ''} again" if again else ""))
         self._reload(again)
 
@@ -1068,7 +1077,7 @@ class App:
             b.pack_forget()
             if not social:
                 b.pack(fill="x", pady=(6, 0))
-        self.apply_btn.configure(text=f"Apply to {E.SITE_NAMES[self.defaults_site]} videos in queue")
+        self.apply_btn.configure(text=f"Apply to {E.site_name(self.defaults_site)} videos in queue")
         self.chapters_btn.configure(text=defaults_chapters_label(self.defaults))
         self.subs_btn.configure(text=defaults_subtitles_label(self.defaults))
         self.format_help.configure(text=E.VIDEO_FORMAT_HELP.get(self.defaults.video_format, ""))
@@ -1094,7 +1103,7 @@ class App:
                 it.card.refresh_controls()
             n += 1
         self.schedule_names()
-        self.log("info", f"Applied the {E.SITE_NAMES[self.defaults_site]} defaults to {n} video{'s' if n != 1 else ''}")
+        self.log("info", f"Applied the {E.site_name(self.defaults_site)} defaults to {n} video{'s' if n != 1 else ''}")
 
     def update_folder_label(self):
         self.folder_label.configure(text=self.short_outdir())
@@ -1633,11 +1642,33 @@ class App:
         os.makedirs(SETTINGS_DIR, exist_ok=True)
         os.startfile(SETTINGS_DIR)
 
+    def _placeholder(self):
+        return f"Paste a link: YouTube (a video, a playlist or a channel), {E.site_name('x')} or Instagram"
+
+    def apply_x_name(self):
+        """View > Twitter bird and name for X posts was toggled."""
+        E.twitter_name = self.x_bird.get()
+        self._show_x_name()
+        self.queue.schedule()  # the cards' badges
+        self.save()
+
+    def _show_x_name(self):
+        """The texts that name X: "Twitter" instead while the option is on."""
+        x = E.site_name("x")
+        self.tagline.configure(text=f"Videos from YouTube, {x} and Instagram: paste links, tune each video, download."
+                               if not self.private else
+                               "Private window: its videos and settings are not kept after it's closed.")
+        self.signins_entry["label"] = f"Sign-ins for {x} and Instagram…"
+        self.link_entry.configure(placeholder_text=self._placeholder())
+        self.d_site.set_values([(k, E.site_name(k)) for k in DEFAULT_SITES], self.defaults_site)
+        self.refresh_default_fields()  # (the Apply button names the site)
+
     def about(self):
         where = os.path.dirname(os.path.dirname(yt_dlp.__file__))
         source = "the yt-dlp file next to the app" if os.path.isfile(where) else where
         ChoiceDialog.ask(self.root, f"{APP_NAME} v{VERSION}",
-                         "Downloads videos from YouTube, X (Twitter) and Instagram.\n\n"
+                         f"Downloads videos from YouTube, {'Twitter (X)' if E.twitter_name else 'X (Twitter)'} "
+                         "and Instagram.\n\n"
                          f"yt-dlp {yt_dlp.version.__version__}  ({source})\n"
                          f"ffmpeg: {'built in' if E.find_ffmpeg() else 'not found'}\n"
                          f"deno: {'found' if E.find_deno() else 'not installed (optional)'}\n\n"

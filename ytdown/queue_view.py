@@ -523,7 +523,7 @@ class VirtualQueue(tk.Frame):
         rows = [{"label": "Choose custom thumbnail…",
                  "command": lambda: self.after(10, lambda: self.app.choose_thumb(it))}]
         if it.settings.thumb:
-            rows.append({"label": f"Use {E.SITE_NAMES.get(E.site_of(it.url), 'the video')}'s thumbnail", "command": lambda: self.app.set_thumb(it, "")})
+            rows.append({"label": f"Use {E.site_name(E.site_of(it.url)) or 'the video'}'s thumbnail", "command": lambda: self.app.set_thumb(it, "")})
         return rows
 
     def copy_text(self, what, text):

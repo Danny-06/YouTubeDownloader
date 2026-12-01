@@ -141,12 +141,26 @@ def clean_error(err):
     return msg or "Unknown error"
 
 
-LOGIN_HINT = "Sign in with File > Sign-ins for X and Instagram."
+twitter_name = False  # View > Twitter bird and name for X posts: the app says Twitter instead of X
+
+
+def site_name(site):
+    """A site's name as the app shows it ('' for other sites)."""
+    return "Twitter" if site == "x" and twitter_name else SITE_NAMES.get(site, "")
+
+
+def signins_menu():
+    """Where the sign-ins are set, as the menu names it."""
+    return f"File > Sign-ins for {site_name('x')} and Instagram"
+
+
+def login_hint():
+    return f"Sign in with {signins_menu()}."
 
 
 def _error_site(msg):
     m = re.search(r"\[(twitter|instagram)[^\]]*\]", msg, re.I)
-    return {"twitter": "X", "instagram": "Instagram"}[m.group(1).lower()] if m else ""
+    return site_name({"twitter": "x", "instagram": "instagram"}[m.group(1).lower()]) if m else ""
 
 
 def _social_error(msg):
@@ -155,27 +169,31 @@ def _social_error(msg):
         return "The browser's sign-ins can't be read while it's open. Close the browser, then Retry."
     if re.search(r"failed to decrypt|app.bound|DPAPI", msg, re.I):
         return ("This browser keeps its sign-ins locked (Chrome and Edge do). Choose Firefox, or a cookies.txt "
-                "file, in File > Sign-ins for X and Instagram.")
+                f"file, in {signins_menu()}.")
     if re.search(r"could not find .{0,40}cookies database|could not find .{0,20}browser", msg, re.I):
-        return ("That browser isn't installed (or has no profile): choose another in File > Sign-ins for X and "
-                "Instagram.")
+        return f"That browser isn't installed (or has no profile): choose another in {signins_menu()}."
     if re.search(r"does not look like a Netscape format cookies file", msg, re.I):
         return ("That file isn't a cookies.txt file (the Netscape format browser extensions export): choose another "
-                "in File > Sign-ins for X and Instagram.")
+                f"in {signins_menu()}.")
     if re.search(r"cookies?.{0,30}(?:does not exist|not found|No such file)", msg, re.I):
-        return "The cookies.txt file isn't there anymore: choose it again in File > Sign-ins for X and Instagram."
+        return f"The cookies.txt file isn't there anymore: choose it again in {signins_menu()}."
     site = _error_site(msg)
     if not site:
         return ""
     if re.search(r"no video could be found|no video formats found|There's no video in this|Video #\d+ is unavailable",
                  msg, re.I):
         return "This post has no video."
+    if _signin_refused(msg) and (logins.get("browser") or logins.get("file")):
+        where = f"in {logins['browser']}" if logins.get("browser") else "in the cookies.txt file"
+        return (f"{site} refused the sign-in {where}, and the post isn't public. The account may be locked for "
+                f"now (check it in the browser), or the sign-in expired: sign in to {site} again there (then export "
+                f"the file again, if you use one), or change {signins_menu()}.")
     if re.search(r"log ?in|login|authenticat|cookies|empty media response|NSFW|age.restricted|protected", msg,
                  re.I):
         signed_in = bool(logins.get("browser") or logins.get("file"))
         return (f"{site} only shows this when signed in, and the sign-in didn't work: open the post in the browser "
                 f"to check you're signed in there." if signed_in else
-                f"{site} only shows this when signed in (or the post is gone). {LOGIN_HINT}")
+                f"{site} only shows this when signed in (or the post is gone). {login_hint()}")
     if re.search(r"Requested tweet is unavailable|tweet.{0,20}(?:deleted|unavailable|suspended)|"
                  r"Post.{0,20}(?:not found|unavailable)|HTTP Error 404", msg, re.I):
         return "This post isn't there anymore (deleted, or the account is private or suspended)."
@@ -357,8 +375,7 @@ def login_options(url):
         return {}
     if logins.get("file"):
         if not os.path.isfile(logins["file"]):  # (yt-dlp would go on without it, and say a login is needed)
-            raise RuntimeError("The cookies.txt file isn't there anymore: choose it again in File > Sign-ins for X "
-                               "and Instagram.")
+            raise RuntimeError(f"The cookies.txt file isn't there anymore: choose it again in {signins_menu()}.")
         return {"cookiefile": logins["file"]}
     if logins.get("browser"):
         return {"cookiesfrombrowser": (logins["browser"].lower(),)}
@@ -541,6 +558,15 @@ def forget_read(url):
             del _reads[k]
 
 
+signin_refused = set()  # sites that refused the chosen sign-in while the post itself was public
+
+
+def _signin_refused(ex):
+    """Instagram answers 401 or 400 to every request made with the sign-in of a locked account (or an expired
+    session), even for public posts, which read fine without it."""
+    return bool(re.search(r"HTTP Error 40[01]|Unauthorized|Bad Request", str(ex), re.I))
+
+
 def read_raw(url, cancelled=None):
     """yt-dlp's info about a video (don't change it), read now or kept from a recent read."""
     global _next_read
@@ -557,12 +583,24 @@ def read_raw(url, cancelled=None):
             time.sleep(0.1)
         base, part = split_part(url)
         social = site_of(base) in SOCIAL
-        opts = dict(base_options(), skip_download=True, noplaylist=True, **login_options(base))
+        signin = login_options(base)
+        opts = dict(base_options(), skip_download=True, noplaylist=True, **signin)
         if part:
             opts.update(noplaylist=False, playlist_items=str(part))
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(base, download=False)
+                try:
+                    info = ydl.extract_info(base, download=False)
+                except Exception as ex:
+                    if not (signin and _signin_refused(ex)):
+                        raise
+                    # Instagram refusing the sign-in (for now, or expired) blocks even public posts: try without it
+                    try:
+                        with yt_dlp.YoutubeDL({k: v for k, v in opts.items() if k not in signin}) as plain:
+                            info = plain.extract_info(base, download=False)
+                    except Exception:
+                        raise ex  # (private: what's wrong is the sign-in, and the message says so)
+                    signin_refused.add(site_of(base))
                 if info.get("_type") == "playlist":
                     entries = [e for e in info.get("entries") or [] if e]
                     if not social:
