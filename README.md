@@ -29,7 +29,7 @@ A Windows app built on [yt-dlp](https://github.com/yt-dlp/yt-dlp). `dist\YouTube
 - **Download all** runs the queue one by one. Cancelled downloads resume on Retry. Finished cards get Open / Show in folder. The chain button copies a video's link whatever its status; right-click a card for *Copy link* / *Copy title* / *Copy channel* / *Open in browser*.
 - **File names are checked as you type:** characters Windows doesn't allow, reserved names (CON, NUL…), a trailing dot or space, names that are too long, the same name as another video in the queue, or a file already in the save folder. The card says what will happen (for example *will be saved as 'name (2).mp4'*). Before downloading, a window lists every name that will change: *Fix and download* or *Let me rename them*, which shows only those videos until each name is fine. Files are never overwritten. Ctrl+Z / Ctrl+Y undo and redo changes in the name box (also an automatic fix).
 - **Activity** (bottom) logs what happened, color-coded. Copy puts the log on the clipboard. Drag the grip above it to make it taller.
-- **Closing** with videos still to download warns first and keeps them (names, settings, cuts, partial downloads) in `%APPDATA%\YouTubeDownloader\queue.json`. The next time they're shown without any request to YouTube; only videos whose info was never read are loaded, one at a time, stopping at YouTube's bot check. The queue is also saved every few seconds, in case of a crash or shutdown.
+- **Closing** with videos still to download warns first and keeps them (names, settings, cuts, partial downloads) in `%APPDATA%\YouTubeDownloader\queue.json`. The next time they're shown without any request to YouTube; only videos whose info was never read are loaded (a few at once), stopping at YouTube's bot check. The queue is also saved every few seconds, in case of a crash or shutdown.
 - **Private window** (File > New private window, Ctrl+Shift+N, or `YouTubeDownloader.exe --private`): starts empty and saves nothing, neither its videos nor its settings; closing it deletes its partly downloaded files. Finished downloads stay in the save folder.
 - **Help > How to use** (F1) explains all of this inside the app.
 - Settings (defaults, folder, theme) are saved in `%APPDATA%\YouTubeDownloader\settings.json`.
@@ -42,7 +42,7 @@ If formats go missing, put a [deno](https://deno.com) `deno.exe` next to the exe
 
 "Sign in to confirm you're not a bot" means YouTube is limiting this computer for a while, not that the video is gone. Videos hit by it while loading are marked *Not loaded* instead of *Unavailable* and can be loaded again with Retry. During a download run the queue stops and keeps the rest waiting.
 
-To avoid it, the app asks YouTube as little as possible: each video is read once (and reused for the cutter and the download, for two hours), one at a time, 2-4 s apart; playlist videos are only read when they're downloaded or cut; and there are 5-10 s between downloads. yt-dlp's documented limit without an account is about 300 videos per hour.
+To avoid it, the app asks YouTube as little as possible: each video is read once (and reused for the cutter and the download, for two hours), with reads starting 2-4 s apart and at most 3 going at once on each site (YouTube, X and Instagram each have their own); playlist videos are only read when they're downloaded or cut; and there are 5-10 s between downloads. yt-dlp's documented limit without an account is about 300 videos per hour.
 
 ## Files
 

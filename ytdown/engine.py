@@ -515,14 +515,30 @@ def _audio_tracks(formats):
 
 # ---- reading videos ----------------------------------------------------------
 # Too many requests make YouTube answer "Sign in to confirm you're not a bot". So each video is read once and kept
-# for the cutter and the download, and reads go one at a time with a pause in between.
-READ_GAP = (2.0, 4.0)  # seconds between two reads
+# for the cutter and the download, and reads start 2-4 s apart. A read takes ~3 s by itself, so the next one starts
+# without waiting for it (at most READ_AT_ONCE going per site); each site has its own lane.
+READ_GAP = (2.0, 4.0)  # seconds between the starts of two reads on one site
+READ_AT_ONCE = 3
 READ_KEEP = 2 * 3600  # the stream links in it stop working after some hours
 READ_MAX = 40
 _reads = OrderedDict()  # key -> (time read, info)
 _reads_lock = threading.Lock()
-_read_turn = threading.Lock()
-_next_read = 0.0
+
+
+class _Lane:
+    def __init__(self):
+        self.turn = threading.Lock()  # (held while waiting for the next start)
+        self.next = 0.0
+        self.slots = threading.Semaphore(READ_AT_ONCE)
+
+
+_lanes = {}
+_lanes_lock = threading.Lock()
+
+
+def _lane(url):
+    with _lanes_lock:
+        return _lanes.setdefault(site_of(split_part(url)[0]) or "other", _Lane())
 
 
 def _read_key(url):
@@ -569,60 +585,69 @@ def _signin_refused(ex):
 
 def read_raw(url, cancelled=None):
     """yt-dlp's info about a video (don't change it), read now or kept from a recent read."""
-    global _next_read
     raw = cached_read(url)
     if raw is not None:
         return raw
-    with _read_turn:
-        raw = cached_read(url)  # read by someone else meanwhile
-        if raw is not None:
-            return raw
-        while time.monotonic() < _next_read:
-            if cancelled and cancelled():
-                raise DownloadCancelled("Cancelled")
-            time.sleep(0.1)
-        base, part = split_part(url)
-        social = site_of(base) in SOCIAL
-        signin = login_options(base)
-        opts = dict(base_options(), skip_download=True, noplaylist=True, **signin)
-        if part:
-            opts.update(noplaylist=False, playlist_items=str(part))
+    lane = _lane(url)
+    while not lane.slots.acquire(timeout=0.1):
+        if cancelled and cancelled():
+            raise DownloadCancelled("Cancelled")
+    try:
+        with lane.turn:
+            while time.monotonic() < lane.next:
+                if cancelled and cancelled():
+                    raise DownloadCancelled("Cancelled")
+                time.sleep(0.1)
+            raw = cached_read(url)  # read by someone else meanwhile
+            if raw is not None:
+                return raw
+            lane.next = time.monotonic() + random.uniform(*READ_GAP)
+        return _read_now(url)
+    finally:
+        lane.slots.release()
+
+
+def _read_now(url):
+    """One read from the site (read_raw decides when)."""
+    base, part = split_part(url)
+    social = site_of(base) in SOCIAL
+    signin = login_options(base)
+    opts = dict(base_options(), skip_download=True, noplaylist=True, **signin)
+    if part:
+        opts.update(noplaylist=False, playlist_items=str(part))
+    with yt_dlp.YoutubeDL(opts) as ydl:
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                try:
-                    info = ydl.extract_info(base, download=False)
-                except Exception as ex:
-                    if not (signin and _signin_refused(ex)):
-                        raise
-                    # Instagram refusing the sign-in (for now, or expired) blocks even public posts: try without it
-                    try:
-                        with yt_dlp.YoutubeDL({k: v for k, v in opts.items() if k not in signin}) as plain:
-                            info = plain.extract_info(base, download=False)
-                    except Exception:
-                        raise ex  # (private: what's wrong is the sign-in, and the message says so)
-                    signin_refused.add(site_of(base))
-                if info.get("_type") == "playlist":
-                    entries = [e for e in info.get("entries") or [] if e]
-                    if not social:
-                        raise RuntimeError("This link is a playlist, not a single video.")
-                    if part:
-                        if not entries:
-                            raise RuntimeError(f"The post has no video {part} anymore.")
-                        info = entries[0]
-                    elif len(entries) == 1:
-                        info = entries[0]
-                    elif not entries:
-                        raise RuntimeError("This post has no video.")
-                    else:  # each video is kept as read, and the app makes a card for each
-                        raws = [_tidy(ydl.sanitize_info(e, True), base, k, len(entries))
-                                for k, e in enumerate(entries, 1)]
-                        urls = [part_url(base, k) for k in range(1, len(raws) + 1)]
-                        for link, r in zip(urls, raws):
-                            _keep(link, r)
-                        raise MultiVideo(urls, raws)
-                raw = _tidy(ydl.sanitize_info(info, True), base, part, None)  # what yt-dlp keeps for --load-info-json
-        finally:
-            _next_read = time.monotonic() + random.uniform(*READ_GAP)
+            info = ydl.extract_info(base, download=False)
+        except Exception as ex:
+            if not (signin and _signin_refused(ex)):
+                raise
+            # Instagram refusing the sign-in (for now, or expired) blocks even public posts: try without it
+            try:
+                with yt_dlp.YoutubeDL({k: v for k, v in opts.items() if k not in signin}) as plain:
+                    info = plain.extract_info(base, download=False)
+            except Exception:
+                raise ex  # (private: what's wrong is the sign-in, and the message says so)
+            signin_refused.add(site_of(base))
+        if info.get("_type") == "playlist":
+            entries = [e for e in info.get("entries") or [] if e]
+            if not social:
+                raise RuntimeError("This link is a playlist, not a single video.")
+            if part:
+                if not entries:
+                    raise RuntimeError(f"The post has no video {part} anymore.")
+                info = entries[0]
+            elif len(entries) == 1:
+                info = entries[0]
+            elif not entries:
+                raise RuntimeError("This post has no video.")
+            else:  # each video is kept as read, and the app makes a card for each
+                raws = [_tidy(ydl.sanitize_info(e, True), base, k, len(entries))
+                        for k, e in enumerate(entries, 1)]
+                urls = [part_url(base, k) for k in range(1, len(raws) + 1)]
+                for link, r in zip(urls, raws):
+                    _keep(link, r)
+                raise MultiVideo(urls, raws)
+        raw = _tidy(ydl.sanitize_info(info, True), base, part, None)  # what yt-dlp keeps for --load-info-json
     if social:  # (the page's own link is the post's: it would stand for every video of it)
         _keep(url, raw)
     else:

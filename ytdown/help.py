@@ -98,7 +98,7 @@ GUIDE = [
         "card for Copy link, Copy title, Copy channel and Open in browser.",
         "Change… under Save to picks the folder.",
         "Closing the app keeps the videos still to download, with their names, settings and cuts. The next time, "
-        "they're shown without asking YouTube again; only videos whose info wasn't read yet are loaded, one by one.",
+        "they're shown without asking YouTube again; only videos whose info wasn't read yet are loaded, a few at once.",
         "File > New private window (Ctrl+Shift+N) opens a second window whose videos and settings are not kept: it "
         "starts empty and saves nothing, and closing it deletes its partly downloaded files. Finished downloads stay "
         "in the save folder.",

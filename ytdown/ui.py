@@ -56,6 +56,7 @@ CHAPTER_FORMAT_HELP = {
 }
 SETTINGS_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "YouTubeDownloader")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
+LOADERS = 9  # threads reading video info: engine.READ_AT_ONCE for each of three sites
 PAUSE = (5.0, 10.0)  # seconds between two downloads, what yt-dlp recommends for YouTube
 CANCELLED = "Cancelled. Retry continues where it stopped."
 DEFAULT_QUALITIES = ("Best", "2160p", "1440p", "1080p", "720p", "480p", "360p")
@@ -226,7 +227,7 @@ class App:
         self.lock = threading.Lock()
         self.calls = queue.Queue()
         self.to_load = deque()  # videos whose info has to be read
-        self.loader = None
+        self.loaders = 0  # threads reading them
         self.blocked_run = ""  # why YouTube stopped the last run of the queue
         self.thumbs = ThumbLoader(self.call_soon)
         self._header_job = None
@@ -275,18 +276,18 @@ class App:
         self._load(unread)
 
     def _load(self, items):
-        """Read the info of these videos, one after the other."""
+        """Read the info of these videos, a few at once (engine.read_raw spaces the reads on each site)."""
         with self.lock:
             self.to_load.extend(items)
-            if self.to_load and self.loader is None:
-                self.loader = threading.Thread(target=self._load_work, daemon=True)
-                self.loader.start()
+            while self.loaders < min(LOADERS, len(self.to_load)):
+                self.loaders += 1
+                threading.Thread(target=self._load_work, daemon=True, name="info").start()
 
     def _load_work(self):
         while True:
             with self.lock:
                 if self.closing or not self.to_load:
-                    self.loader = None
+                    self.loaders -= 1
                     return
                 it = self.to_load.popleft()
             if it not in self.items or it.status != "fetching":
