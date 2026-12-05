@@ -513,6 +513,132 @@ def _audio_tracks(formats):
     return sorted(tracks.items(), key=lambda kv: (0 if "original" in kv[1].lower() else 1, kv[1]))
 
 
+# ---- stream links (HLS .m3u8) ------------------------------------------------
+# yt-dlp reads an .m3u8 link with its generic extractor. AES-128 streams carry the URL of their key; when that URL
+# doesn't give it (the site only hands it to its own player), the key the user has replaces it (generic:hls_key).
+# Real DRM (Widevine, FairPlay, PlayReady, SAMPLE-AES) stays refused by yt-dlp. Some sites only serve their streams
+# with their page as Referer. Kept here by link, so the read, the download, the cutter and the preview all use them.
+_streams = {}  # link -> {"key": hex, "iv": hex, "referer": url, "name": title}
+_streams_lock = threading.Lock()
+
+
+def is_stream_link(url):
+    try:
+        return urllib.parse.urlparse(url.strip()).path.lower().endswith(".m3u8")
+    except ValueError:
+        return False
+
+
+def parse_key(text):
+    """An AES key as hex: from hex text (0x… allowed) or from a key file (16 raw bytes, or hex text in it).
+    Raises ValueError with a readable message."""
+    text = (text or "").strip().strip('"')
+    if not text:
+        return ""
+    if os.path.isfile(text):
+        with open(text, "rb") as f:
+            data = f.read(200)
+        if len(data) in (16, 24, 32):
+            return data.hex()
+        text = data.decode("ascii", "replace").strip()
+    hexed = text[2:] if text.lower().startswith("0x") else text
+    if not re.fullmatch(r"[0-9a-fA-F]+", hexed or "-"):
+        raise ValueError("The key must be hex (like 0123456789abcdef0123456789abcdef) or a .key file.")
+    if len(hexed) not in (32, 48, 64):
+        raise ValueError(f"The key has {len(hexed) // 2} bytes; AES-128 keys have 16 (32 hex digits).")
+    return hexed.lower()
+
+
+def parse_iv(text):
+    text = (text or "").strip()
+    hexed = text[2:] if text.lower().startswith("0x") else text
+    if not hexed:
+        return ""
+    if not re.fullmatch(r"[0-9a-fA-F]{1,32}", hexed):
+        raise ValueError("The IV must be up to 32 hex digits (most streams don't need one: the playlist has it).")
+    return hexed.lower().zfill(32)
+
+
+def set_stream(url, opts):
+    """Remember a stream link's key / IV / Referer (None or empty: none). A change forgets what was read."""
+    opts = {k: v for k, v in (opts or {}).items() if k in ("key", "iv", "referer", "name") and v}
+    with _streams_lock:
+        old = _streams.get(url)
+        if opts:
+            _streams[url] = opts
+        else:
+            _streams.pop(url, None)
+    if old != (opts or None):
+        forget_read(url)
+
+
+def stream_options(url):
+    with _streams_lock:
+        return dict(_streams.get(url) or {})
+
+
+STREAM_MENU = "right-click the card > Stream key and Referer"
+_PLAIN_NAMES = {"", "index", "master", "playlist", "prog_index", "chunklist", "manifest", "main", "video", "stream",
+                "hls", "media", "live", "output", "out"}
+
+
+def stream_title(url, title):
+    """A stream link's title: the name given in the app, else yt-dlp's (the file name, often just "index"), else
+    the folder the playlist is in, else the site."""
+    name = stream_options(url).get("name")
+    if name:
+        return name
+    if (title or "").strip().lower() not in _PLAIN_NAMES:
+        return title
+    u = urllib.parse.urlparse(url)
+    parts = [urllib.parse.unquote(p) for p in u.path.split("/")[:-1] if p]
+    for part in reversed(parts):
+        if part.lower() not in _PLAIN_NAMES and not re.fullmatch(r"[\da-f-]{16,}|\d+p?|v\d+", part, re.I):
+            return part
+    return u.hostname or "Stream"
+
+
+def _stream_encrypted(raw, url):
+    """Whether the stream's media playlist says it's AES-128 encrypted (asked only after a failed download)."""
+    urls = [f.get("url") for f in raw.get("formats") or [] if str(f.get("protocol", "")).startswith("m3u8")]
+    try:
+        with yt_dlp.YoutubeDL(dict(base_options(), **_stream_ydl_options(url))) as ydl:
+            text = ydl.urlopen((urls or [raw.get("url") or url])[-1]).read(500_000).decode("utf-8", "replace")
+        return "METHOD=AES-128" in text
+    except Exception:
+        return False
+
+
+def stream_error(ex, url, raw=None):
+    """What went wrong with a stream link, when it's about its key or Referer (else None)."""
+    msg, o = str(ex), stream_options(url)
+    if raw is None and re.search(r"HTTP Error 40[13]", msg) and not o.get("referer"):
+        return (f"The site refused the stream ({re.search(r'HTTP Error 40[13]', msg)[0]}). A stream that only "
+                f"plays on the site's own page needs that page as Referer: {STREAM_MENU}.")
+    if o.get("key") and re.search(r"Invalid data found|Error opening input|Failed to read|could not find codec", msg,
+                                  re.I):
+        return "The key didn't decrypt the stream: check the key (and the IV, if you gave one)."
+    if (raw is not None and not o.get("key") and re.search(r"HTTP Error \d{3}|unable to download", msg, re.I)
+            and _stream_encrypted(raw, url)):
+        why = re.search(r"HTTP Error \d{3}", msg)
+        return (f"The stream is encrypted and its key couldn't be downloaded{f' ({why[0]})' if why else ''}. "
+                f"If you have the key, add it: {STREAM_MENU}.")
+    return None
+
+
+def _stream_ydl_options(url):
+    o = stream_options(url) if url else {}
+    opts = {}
+    if o.get("key"):
+        opts["extractor_args"] = {"generic": {"hls_key": [o["key"]] + ([o["iv"]] if o.get("iv") else [])}}
+    if o.get("referer"):
+        u = urllib.parse.urlparse(o["referer"])
+        opts["http_headers"] = {"Referer": o["referer"]}
+        if u.scheme and u.netloc:
+            opts["http_headers"]["Origin"] = f"{u.scheme}://{u.netloc}"
+    return opts
+
+
 # ---- reading videos ----------------------------------------------------------
 # Too many requests make YouTube answer "Sign in to confirm you're not a bot". So each video is read once and kept
 # for the cutter and the download, and reads start 2-4 s apart. A read takes ~3 s by itself, so the next one starts
@@ -635,7 +761,15 @@ def read_raw(url, cancelled=None, ticket=None):
     finally:
         _drop_ticket(lane, ticket)  # (gone already when it got its turn)
     try:
-        return _read_now(url)
+        try:
+            return _read_now(url)
+        except (DownloadCancelled, MultiVideo):
+            raise
+        except Exception as ex:
+            better = is_stream_link(url) and stream_error(ex, url)
+            if better:
+                raise RuntimeError(better) from ex
+            raise
     finally:
         with lane.cond:
             lane.going -= 1
@@ -648,6 +782,7 @@ def _read_now(url):
     social = site_of(base) in SOCIAL
     signin = login_options(base)
     opts = dict(base_options(), skip_download=True, noplaylist=True, **signin)
+    opts.update(_stream_ydl_options(base))  # (a stream link's key and Referer)
     if part:
         opts.update(noplaylist=False, playlist_items=str(part))
     with yt_dlp.YoutubeDL(opts) as ydl:
@@ -694,6 +829,8 @@ def _tidy(raw, url, part, count):
     for k in ("automatic_captions", "heatmap"):  # big and not used (automatic captions: ~150 auto-translations)
         raw.pop(k, None)
     (raw.get("subtitles") or {}).pop("live_chat", None)  # a chat replay, not subtitles
+    if is_stream_link(url):
+        raw["title"] = stream_title(url, raw.get("title"))
     if site_of(url) in SOCIAL:
         count = count or raw.get("n_entries") or raw.get("playlist_count")
         raw["title"] = social_title(raw, part, count if part else None)
@@ -1256,11 +1393,15 @@ def trim_sound_before_picture(path):
     """An exact cut re-encodes the picture from the cut's start, but the sound is copied, and copying starts
     from where ffmpeg's seek landed (the keyframe before the cut, up to a few seconds early), so the file plays
     sound from before the cut over its first picture. Drop the sound before the first picture (copied, so
-    nothing is re-encoded; sound packets are ~20 ms). Returns True when something was trimmed."""
+    nothing is re-encoded; sound packets are ~20 ms). Returns True when something was trimmed.
+
+    Not for a picture that starts a frame or so after the sound (the encoder's delay, or a stream whose picture
+    starts a little late, as HLS often does): the copy from the first picture's time can then miss its keyframe and
+    drop the whole picture (a cut with sound only), so a trim without the picture is never kept."""
     import subprocess
 
     v, a = stream_starts(path)
-    if v is None or a is None or a >= v - 0.03:
+    if v is None or a is None or a >= v - 0.1:
         return False
     root, ext = os.path.splitext(path)
     tmp = f"{root}.trim{ext}"
@@ -1274,6 +1415,9 @@ def trim_sound_before_picture(path):
         except OSError:
             pass
         raise RuntimeError("Cutting failed: " + (res.stderr.strip().splitlines() or ["ffmpeg error"])[-1])
+    if stream_codecs(tmp)[0] is None:  # the picture was lost: a little early sound is better than none
+        os.remove(tmp)
+        return False
     os.replace(tmp, path)
     return True
 
@@ -1868,15 +2012,23 @@ def fetch(url, s, outdir, key, progress_hook=None, pp_hook=None, cut=None, cance
     convert = needs_vp9_conversion(raw, s)
     args = (s, tmp, progress_hook, pp_hook, cut, None, cancelled, convert)
     try:
-        info = _download_streams(raw, *args)
+        try:
+            info = _download_streams(raw, *args)
+        except DownloadCancelled:
+            raise
+        except Exception as ex:
+            forget_read(url)  # a retry asks again
+            if not old or block_reason(ex) or not re.search(r"HTTP Error 4\d\d", str(ex)):
+                raise
+            raw = read_raw(url, cancelled)  # its stream links were too old
+            info = _download_streams(raw, *args)
     except DownloadCancelled:
         raise
     except Exception as ex:
-        forget_read(url)  # a retry asks again
-        if not old or block_reason(ex) or not re.search(r"HTTP Error 4\d\d", str(ex)):
-            raise
-        raw = read_raw(url, cancelled)  # its stream links were too old
-        info = _download_streams(raw, *args)
+        better = is_stream_link(url) and stream_error(ex, url, raw)
+        if better:
+            raise RuntimeError(better) from ex
+        raise
     return Fetched(url, s, outdir, key, cut, convert, info)
 
 
@@ -1951,9 +2103,10 @@ def download(url, s, outdir, filename, key, progress_hook=None, pp_hook=None, cu
     return finish(f, filename, pp_hook, cut_progress, cancelled)
 
 
-def _make_ydl(s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, convert, portrait=False):
+def _make_ydl(s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, convert, portrait=False, url=None):
     """The YoutubeDL with every option and post-processing step of this download (both halves build the same)."""
     opts = build_options(s, tmp, "media", cut, convert, portrait)
+    opts.update(_stream_ydl_options(url))
     # app files deleted mid-download (temp cleaners) are put back before ffmpeg merges or converts
     repair = lambda d: selfrepair.check() if d.get("status") in ("finished", "started") else selfrepair.ensure()  # noqa: E731
     opts["progress_hooks"] = [repair] + ([progress_hook] if progress_hook else [])
@@ -1988,7 +2141,9 @@ def _make_ydl(s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, conv
 def _download_streams(raw, s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, convert):
     """Download and merge only: the post-processing steps are taken out (finish() runs them). yt-dlp's own
     fixes and the merge run here (they come with the download, not from the post-processing list)."""
-    with _make_ydl(s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, convert, is_portrait(raw)) as ydl:
+    url = raw.get("original_url") or raw.get("webpage_url")
+    with _make_ydl(s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, convert, is_portrait(raw),
+                   url) as ydl:
         held = _HoldPP(ydl)  # the full info where processing would start (the result keeps only the file name)
         ydl._pps["post_process"], ydl._pps["after_move"] = [held], []
         raw = copy.deepcopy(raw)

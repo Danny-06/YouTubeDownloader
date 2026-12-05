@@ -37,6 +37,7 @@ def to_dict(it):
         "settings": dict(it.settings.__dict__) if it.settings else {},
         "info": dict(it.info.__dict__) if it.info else None,
         "cut": dict(it.cut.__dict__) if it.cut else None,
+        "stream": E.stream_options(it.url) or None,  # a stream link's key, IV, Referer, name
     }
 
 
@@ -58,6 +59,8 @@ def from_dict(d):
             it.settings.mode = "Video only"
     if d.get("cut"):
         it.cut = E.Cut(**_only(E.Cut, d["cut"]))
+    if isinstance(d.get("stream"), dict):
+        E.set_stream(it.url, {k: str(v) for k, v in d["stream"].items()})
     if it.info is None:
         it.status = "fetching"
     elif d.get("status") in ("failed", "cancelled"):

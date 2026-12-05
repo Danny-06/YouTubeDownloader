@@ -22,6 +22,7 @@ from . import ytdlp_loader
 from .version import VERSION
 from . import theme as T
 from .logins import LoginsDialog, describe as describe_logins
+from .stream_dialog import StreamDialog
 from .playlist import PlaylistDialog
 from .subtitles import SubtitlesDialog, defaults_subtitles_label, subtitle_files
 from .queue_store import PENDING, STOPPED, QueueStore, from_dict, to_dict
@@ -361,6 +362,7 @@ class App:
             {"label": "New private window", "command": self.new_private_window, "accel": "Ctrl+Shift+N"},
             None,
             {"label": "Paste links", "command": self.paste_and_add},
+            {"label": "Add stream link (m3u8)…", "command": self.add_stream},
             {"label": "Download all", "command": self.download_all, "accel": "Ctrl+Enter", "enabled": lambda: not busy()},
             {"label": "Cancel downloads", "command": self.cancel_all, "enabled": busy},
             None,
@@ -853,6 +855,33 @@ class App:
             self.refresh_queue_header()
             self.schedule_names()
         return it
+
+    def add_stream(self):
+        """File > Add stream link (m3u8)…: a link with its key, IV, Referer or name (the clipboard's m3u8 link, if
+        it has one, is filled in)."""
+        try:
+            clip = self.root.clipboard_get().strip()
+        except tk.TclError:
+            clip = ""
+        got = StreamDialog.ask(self.root, clip if E.is_stream_link(clip) and not any(c.isspace() for c in clip) else "")
+        if got:
+            url, opts = got
+            E.set_stream(url, opts)
+            self.add_video(url, title=opts.get("name", ""))
+
+    def edit_stream(self, it):
+        """A stream card's right-click > Stream key and Referer…: changed, it is read again."""
+        got = StreamDialog.ask(self.root, it.url, E.stream_options(it.url), editing=True)
+        if not got:
+            return
+        old = E.stream_options(it.url)
+        E.set_stream(it.url, got[1])
+        if got[1].get("name") and got[1]["name"] != old.get("name"):
+            it.filename = E.safe_filename(got[1]["name"])
+            self.queue.set_name(it, it.filename)
+        if E.stream_options(it.url) != old:
+            it.info = None
+            self._reload([it])
 
     def _split_post(self, it, multi):
         """An X / Instagram post with several videos: a card for each, where the post's card was."""

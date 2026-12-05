@@ -516,6 +516,9 @@ class VirtualQueue(tk.Frame):
             rows.append({"label": "Copy channel", "command": lambda: self.copy_text("Channel", channel)})
         if it.settings is not None and it.info is not None and it.status in EDITABLE:
             rows += [None] + self._thumb_rows(it)
+        if E.is_stream_link(it.url) and it.status not in ("downloading", "processing", "queued"):
+            rows += [None, {"label": "Stream key and Referer…",
+                            "command": lambda: self.after(10, lambda: self.app.edit_stream(it))}]
         rows += [None, {"label": "Open in browser", "command": lambda: webbrowser.open(it.url)}]
         PopupMenu(self.app.root, rows, e.x_root, e.y_root)
 

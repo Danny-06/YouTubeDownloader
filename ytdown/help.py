@@ -31,6 +31,16 @@ GUIDE = [
         "sign-ins), or a cookies.txt file. They're never used for YouTube. Cards that couldn't load try again "
         "when you change it.",
     ]),
+    ("Stream links (m3u8)", [
+        "A video player's HLS playlist (a link ending in .m3u8, which the browser's developer tools show in the "
+        "Network tab) can be pasted like any link. File > Add stream link (m3u8)… also takes a name, a key, an IV "
+        "and a Referer; right-click a stream's card > Stream key and Referer… changes them later.",
+        "Encrypted streams (AES-128) say where their key is. When the site doesn't give it out, enter the key you "
+        "have: 32 hex digits, or choose a .key file (16 bytes). The IV is only needed when the playlist has none.",
+        "Some sites only send their streams to their own page: put that page's address as Referer.",
+        "Streams with DRM (Widevine, FairPlay, PlayReady) can't be downloaded. The key and Referer are kept with the "
+        "card in the queue file and in exported queues.",
+    ]),
     ("Each video's settings", [
         "Name: type the file name. Problems are shown under it while you type (characters Windows doesn't "
         "allow, reserved names like CON, the same name as another video, or a file already in the save folder). "

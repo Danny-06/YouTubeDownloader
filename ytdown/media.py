@@ -460,6 +460,7 @@ def downloaded_source(url, info):
     if not done:
         opts = dict(E.base_options(), outtmpl=os.path.join(PREVIEW_DIR, key + ".%(ext)s"), noplaylist=True,
                     format="b[height<=480]/bv*[height<=480]+ba/wv*+ba/w/b", merge_output_format="mp4")
+        opts.update(E._stream_ydl_options(url))  # (a stream link's key and Referer)
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 ydl.process_ie_result(dict(info), download=True)
