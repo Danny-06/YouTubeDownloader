@@ -993,6 +993,29 @@ def parse_time(text):
     return total
 
 
+class DropAudioPP(PostProcessor):
+    """Video only, from a site that only has streams with sound (HLS stream links, often): the sound is taken out
+    (copied, nothing re-encoded). Does nothing when the file has no sound."""
+
+    def run(self, info):
+        src = info["filepath"]
+        v, a = stream_codecs(src)
+        if v is None or a is None:
+            return [], info
+        root, ext = os.path.splitext(src)
+        dst = f"{root}.noaudio{ext}"
+        try:
+            run_ffmpeg(["-i", src, "-map", "0", "-map", "-0:a", "-c", "copy", dst])
+        except Exception:
+            try:
+                os.remove(dst)
+            except OSError:
+                pass
+            raise
+        os.replace(dst, src)
+        return [], info
+
+
 class CutPP(PostProcessor):
     """First post-processing step when a cut is set: trims the downloaded media with ffmpeg.
 
@@ -1483,8 +1506,9 @@ def build_options(s, outdir, filename, cut=None, vp9_conversion=False, portrait=
         ])
         opts["merge_output_format"] = "mkv" if vp9_conversion else container  # (WebM can't hold H.264)
     else:  # video only: a video-only stream, so the file has no audio track
-        # (an X GIF is one file that doesn't say it has no sound: taken as it is)
-        opts["format"] = f"bv{h}{vfilter}/bv{h}/bv/b[url*='/tweet_video/']"
+        # (an X GIF is one file that doesn't say it has no sound: taken as it is). Sites that only have streams with
+        # both (HLS stream links, often) give one of those, and DropAudioPP takes the sound out.
+        opts["format"] = f"bv{h}{vfilter}/bv{h}/bv/b[url*='/tweet_video/']/b{h}/b"
         if not vp9_conversion:  # (ToVP9PP makes the WebM itself; a remux after it would undo that)
             opts["postprocessors"].append({"key": "FFmpegVideoRemuxer", "preferedformat": container})
     if s.tags or wants_chapters(s):
@@ -2135,6 +2159,8 @@ def _make_ydl(s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, conv
         # must run before audio extraction / remuxing, so it goes first in the post_process list
         ydl._pps["post_process"].insert(0, CutPP(ydl, cut, s.mode == "Audio only", cut_progress, cancelled,
                                                  vp9=convert))
+    if s.mode == "Video only":  # first: a stream that came with sound (see build_options) loses it before the rest
+        ydl._pps["post_process"].insert(0, DropAudioPP(ydl))
     return ydl
 
 
