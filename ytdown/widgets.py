@@ -843,8 +843,54 @@ def button(master, text, command=None, kind="secondary", width=None, height=34, 
     return ctk.CTkButton(master, **args)
 
 
-def work_area(win):
-    """(left, top, right, bottom) of the screen win is on, without the taskbar."""
+def _monitor_dpi_scaling(at):
+    """The display scaling (1.0 = 100%) of the screen at the point `at` (real pixels)."""
+    if sys.platform != "win32":
+        return 1.0
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32")
+    user32.MonitorFromPoint.restype = wintypes.HMONITOR
+    user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+    x, y = wintypes.UINT(), wintypes.UINT()
+    try:
+        if ctypes.windll.shcore.GetDpiForMonitor(user32.MonitorFromPoint(wintypes.POINT(*at), 2), 0,
+                                                ctypes.byref(x), ctypes.byref(y)) == 0:
+            return (x.value + y.value) / (2 * 96)
+    except (AttributeError, OSError):
+        pass
+    return 1.0
+
+
+def match_screen_scaling(win, at):
+    """Before a hidden dialog is shown at `at`: its CustomTkinter scaling becomes that screen's. A new window starts
+    with the scaling of the screen Windows first puts it on (the main one), so a dialog for a window on another
+    screen was sized for the wrong scaling, then redrawn once shown."""
+    try:
+        tracker = ctk.ScalingTracker
+        scaling = _monitor_dpi_scaling(at)
+        if win in tracker.window_dpi_scaling_dict and tracker.window_dpi_scaling_dict[win] != scaling:
+            tracker.window_dpi_scaling_dict[win] = scaling
+            win.block_update_dimensions_event()
+            tracker.update_scaling_callbacks_for_window(win)
+            win.unblock_update_dimensions_event()
+            # CustomTkinter then holds the window at its old size (200x200 for a new dialog) for 1 s against
+            # Windows snapping it back mid-drag; a hidden dialog isn't being dragged: let go now, or the close
+            # warning showed squeezed on the monitor for a second (user 2026-12-08)
+            win._set_scaled_min_max()
+    except (AttributeError, KeyError, tk.TclError):
+        pass
+
+
+def window_centre(win):
+    """The middle of a shown window, in real pixels."""
+    win.update_idletasks()
+    return win.winfo_rootx() + win.winfo_width() // 2, win.winfo_rooty() + win.winfo_height() // 2
+
+
+def work_area(win, at=None):
+    """(left, top, right, bottom) of the screen win is on, without the taskbar; `at`: of the screen at that point
+    instead (a dialog that is still hidden is "on" the main screen, wherever it will be shown)."""
     if sys.platform == "win32":
         import ctypes
         from ctypes import wintypes
@@ -857,7 +903,10 @@ def work_area(win):
         user32.MonitorFromWindow.restype = wintypes.HMONITOR
         user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
         user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_void_p]
-        if user32.GetMonitorInfoW(user32.MonitorFromWindow(win.winfo_id(), 2), ctypes.byref(info)):
+        user32.MonitorFromPoint.restype = wintypes.HMONITOR
+        user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        monitor = user32.MonitorFromPoint(wintypes.POINT(*at), 2) if at else user32.MonitorFromWindow(win.winfo_id(), 2)
+        if user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
             return info.work.left, info.work.top, info.work.right, info.work.bottom
     return 0, 0, win.winfo_screenwidth(), win.winfo_screenheight()
 
@@ -875,11 +924,12 @@ def _frame_sizes(win):
 SCREEN_SHARE = 0.9  # a window opens at most this much of the screen, so it never fills or overflows it
 
 
-def fit_screen(win, w, h):
-    """w, h shrunk to fit well inside the screen (without the taskbar); the window's minimum size follows."""
+def fit_screen(win, w, h, at=None):
+    """w, h shrunk to fit well inside the screen (without the taskbar); the window's minimum size follows.
+    `at`: the screen at that point (where a hidden dialog will be shown)."""
     scale = win._get_window_scaling()
     border, title = _frame_sizes(win)
-    left, top, right, bottom = work_area(win)
+    left, top, right, bottom = work_area(win, at)
     w = min(w, int((right - left - 2 * border) * SCREEN_SHARE / scale))
     h = min(h, int((bottom - top - title) * SCREEN_SHARE / scale))
     mw, mh = getattr(win, "_min_width", 0) or 0, getattr(win, "_min_height", 0) or 0
@@ -890,10 +940,10 @@ def fit_screen(win, w, h):
 
 def _place(win, w, h, cx, cy):
     """Size w x h (scaled), its middle near (cx, cy) in real pixels, but all of it on the screen."""
-    w, h = fit_screen(win, w, h)
+    w, h = fit_screen(win, w, h, (cx, cy))
     scale = win._get_window_scaling()
     border, title = _frame_sizes(win)
-    left, top, right, bottom = work_area(win)
+    left, top, right, bottom = work_area(win, (cx, cy))
     sw, sh = round(w * scale), round(h * scale)  # the position is in real pixels, the size in scaled ones
     x = min(max(cx - sw // 2, left), right - sw) - border
     y = min(max(cy - (sh + title) // 2, top), bottom - sh - title)
@@ -907,11 +957,14 @@ def req_height(win):
 
 
 def center_on(win, parent, w, h):
-    """Over the middle of parent, a little above centre."""
+    """Over the middle of parent, a little above centre: on parent's screen, at its scaling (user 2026-12-08: the
+    close warning showed on the main screen while the app was on the other one)."""
     parent.update_idletasks()
     px, py = parent.winfo_rootx(), parent.winfo_rooty()
     pw, ph = parent.winfo_width(), parent.winfo_height()
-    sh = round(min(h, fit_screen(win, w, h)[1]) * win._get_window_scaling())
+    centre = (px + pw // 2, py + ph // 2)
+    match_screen_scaling(win, centre)
+    sh = round(min(h, fit_screen(win, w, h, centre)[1]) * win._get_window_scaling())
     _place(win, w, h, px + pw // 2, py + max(sh // 2, ph // 3 + sh // 6))
 
 

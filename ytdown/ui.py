@@ -28,7 +28,8 @@ from .subtitles import SubtitlesDialog, defaults_subtitles_label, subtitle_files
 from .queue_store import PENDING, STOPPED, QueueStore, from_dict, to_dict
 from .queue_view import EDITABLE, Item, VirtualQueue, can_embed_chapters, chapters_menu, ellipsize
 from .widgets import (ChoiceDialog, Dropdown, MenuBar, PopupMenu, ThumbLoader, arrows_leave_selection, button, center_on, dark_titlebar, frozen, grab_free_while_minimized, keep_on_screen,
-                      center_screen, click_anywhere, fit_screen, icon, prepare_dialog, req_height, set_window_icon, show_dialog)
+                      center_screen, click_anywhere, fit_screen, icon, prepare_dialog, req_height, set_window_icon, show_dialog,
+                      window_centre)
 
 APP_NAME = "YouTube Downloader"
 MIN_SIZE = (980, 776)  # it opens at this size; the defaults panel needs it in audio mode
@@ -160,7 +161,7 @@ class NameDialog(ctk.CTkToplevel):
         self.protocol("WM_DELETE_WINDOW", lambda: self._pick(None))
         self.bind("<Escape>", lambda e: self._pick(None))
         # a short screen (or big text scaling) fits fewer names: drop the last ones until the dialog fits
-        room = fit_screen(self, width, 100000)[1]
+        room = fit_screen(self, width, 100000, window_centre(parent))[1]
         while len(rows) > 1 and req_height(self) > room:
             rows.pop().destroy()
             show_more()
@@ -1956,6 +1957,8 @@ class App:
 
 
 def run(private=False):
+    from .screen_moves import install as hold_rescale_while_dragged
+    hold_rescale_while_dragged()   # before the first window: CustomTkinter's scaling check (see screen_moves)
     ctk.set_default_color_theme("blue")
     root = ctk.CTk()
     App(root, private)
