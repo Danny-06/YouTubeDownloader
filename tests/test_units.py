@@ -1,0 +1,355 @@
+"""Unit tests of the engine's small parts, with odd inputs: links, names, times, keys, chapters, subtitles, errors.
+No network, no window.
+
+    .venv\\Scripts\\python.exe tests\\test_units.py WORKDIR
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import common as C  # noqa: E402
+
+from ytdown import engine as E  # noqa: E402
+from ytdown import names as N  # noqa: E402
+
+need = C.need
+
+
+def eq(got, want, what):
+    need(got == want, f"{what}: got {got!r}, want {want!r}")
+
+
+# ---- links ------------------------------------------------------------------------------------------------------
+LINKS = [  # (link, classify_link, site_of)
+    ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "video", "youtube"),
+    ("https://youtube.com/watch?v=dQw4w9WgXcQ&t=42s", "video", "youtube"),
+    ("https://m.youtube.com/watch?v=dQw4w9WgXcQ", "video", "youtube"),
+    ("https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVM", "video_in_playlist", "youtube"),
+    ("https://youtu.be/dQw4w9WgXcQ", "video", "youtube"),
+    ("https://youtu.be/dQw4w9WgXcQ?t=10", "video", "youtube"),
+    ("https://youtu.be/dQw4w9WgXcQ?list=PL123", "video_in_playlist", "youtube"),
+    ("https://www.youtube.com/shorts/abcdefghijk", "video", "youtube"),
+    ("https://www.youtube.com/live/abcdefghijk?si=x", "video", "youtube"),
+    ("https://www.youtube.com/watch?v=abc&list=PLx&index=3", "video_in_playlist", "youtube"),
+    ("https://www.youtube.com/playlist?list=PLx", "playlist", "youtube"),
+    ("https://www.youtube.com/@SomeChannel", "playlist", "youtube"),
+    ("https://www.youtube.com/@SomeChannel/videos", "playlist", "youtube"),
+    ("https://www.youtube.com/channel/UCxyz", "playlist", "youtube"),
+    ("  https://www.youtube.com/watch?v=dQw4w9WgXcQ  ", "video", "youtube"),
+    ("HTTPS://WWW.YOUTUBE.COM/watch?v=dQw4w9WgXcQ", "video", "youtube"),
+    ("https://x.com/user/status/1234567890", "video", "x"),
+    ("https://twitter.com/user/status/1234567890?s=20", "video", "x"),
+    ("https://vxtwitter.com/user/status/1234567890", "video", "x"),
+    ("https://x.com/user", "other", "x"),
+    ("https://www.instagram.com/reel/AbC_d-1/", "video", "instagram"),
+    ("https://instagram.com/p/AbC_d-1/?igsh=xyz", "video", "instagram"),
+    ("https://www.instagram.com/someone/", "other", "instagram"),
+    ("https://example.com/video.mp4", "other", ""),
+    ("https://notyoutube.com/watch?v=abc", "other", ""),
+    ("https://youtube.com.evil.example/watch?v=abc", "other", ""),
+    ("", "other", ""),
+    ("not a link at all", "other", ""),
+    ("http://[::1", "other", ""),  # urlparse raises ValueError
+    ("https://www.youtube.com:99999/watch?v=x", "video", "youtube"),
+    ("javascript:alert(1)", "other", ""),
+    ("file:///C:/Windows/notepad.exe", "other", ""),
+]
+
+
+def links():
+    for url, kind, site in LINKS:
+        eq(E.classify_link(url), kind, f"classify_link({url!r})")
+        eq(E.site_of(url), site, f"site_of({url!r})")
+    eq(E.video_url("https://www.youtube.com/watch?v=abc&list=PL1&index=2"), "https://www.youtube.com/watch?v=abc",
+       "video_url")
+    eq(E.video_url("https://youtu.be/abc?list=PL1"), "https://youtu.be/abc", "video_url youtu.be")
+    eq(E.playlist_url("https://www.youtube.com/watch?v=abc&list=PL1"), "https://www.youtube.com/playlist?list=PL1",
+       "playlist_url")
+    eq(E.playlist_url("https://www.youtube.com/watch?v=abc"), "https://www.youtube.com/watch?v=abc",
+       "playlist_url without list")
+    eq(E.social_url("https://twitter.com/u/status/123?s=20&t=abc"), "https://x.com/u/status/123", "social_url x")
+    eq(E.social_url("https://fxtwitter.com/u/status/123/video/2"), "https://x.com/u/status/123/video/2",
+       "social_url x video")
+    eq(E.social_url("https://instagram.com/reels/AbC/?igsh=1"), "https://www.instagram.com/reel/AbC/",
+       "social_url reels")
+    eq(E.social_url("https://www.instagram.com/someone/p/AbC/"), "https://www.instagram.com/p/AbC/",
+       "social_url profile post")
+    eq(E.split_part("https://x.com/u/status/1#video-3"), ("https://x.com/u/status/1", 3), "split_part")
+    eq(E.split_part("https://x.com/u/status/1"), ("https://x.com/u/status/1", None), "split_part none")
+    eq(E.split_part(None), (None, None), "split_part None")
+    eq(E.part_url("https://x.com/u/status/1#video-3", 5), "https://x.com/u/status/1#video-5", "part_url")
+    # one read cache key for the same video however it's written
+    keys = {E._read_key(u) for u in ("https://www.youtube.com/watch?v=abcdefghijk",
+                                     "https://youtu.be/abcdefghijk", "https://m.youtube.com/watch?v=abcdefghijk&t=3",
+                                     "https://www.youtube.com/shorts/abcdefghijk",
+                                     "https://www.youtube.com/embed/abcdefghijk")}
+    eq(keys, {"yt:abcdefghijk"}, "_read_key")
+    eq(E._read_key("https://x.com/a/status/9#video-2"), "x:9#2", "_read_key x part")
+    eq(E.is_stream_link("https://cdn.example/path/index.M3U8?token=1"), True, "is_stream_link")
+    eq(E.is_stream_link("https://cdn.example/path/index.mp4"), False, "is_stream_link mp4")
+    eq(E.is_stream_link("http://[::1"), False, "is_stream_link bad")
+    return f"{len(LINKS)} links"
+
+
+# ---- times ------------------------------------------------------------------------------------------------------
+TIMES = [("0", 0.0), ("75.25", 75.25), ("1:02", 62.0), ("1:02:03.5", 3723.5), ("62:03", 3723.0), ("1h2m3s", 3723.0),
+         ("2m", 120.0), ("90s", 90.0), ("1,5", 1.5), (" 4:05 ", 245.0), ("1h", 3600.0), ("0:00:00.001", 0.001),
+         ("", None), (None, None), ("abc", None), ("1:60", None), ("1:2:3:4", None), ("-5", None), ("1:-5", None),
+         ("nan", None), ("inf", None), ("-inf", None), ("1e3", None), ("1:nan", None), ("infinity", None),
+         ("１:０２", None), ("1::2", None), (":", None), ("1.2.3", None), ("h", None), ("m", None), ("s", None),
+         ("99999999999999999999", 99999999999999999999.0)]
+
+
+def times():
+    for text, want in TIMES:
+        got = E.parse_time(text)
+        if want is None:
+            eq(got, None, f"parse_time({text!r})")
+        else:
+            need(got is not None and abs(got - want) < 1e-6, f"parse_time({text!r}): got {got!r}, want {want!r}")
+    for t, plain, ms in [(0, "0:00", "0:00.000"), (59.9996, "0:59", "1:00.000"), (3723.5, "1:02:03", "1:02:03.500"),
+                         (None, "0:00", "0:00.000"), (-3, "0:00", "0:00.000")]:
+        eq(E.fmt_time(t), plain, f"fmt_time({t})")
+        eq(E.fmt_time(t, ms=True), ms, f"fmt_time({t}, ms)")
+    for t in (0, 1.5, 59.999, 61, 3599.5, 3600, 86399.999, 123456.789):
+        back = E.parse_time(E.fmt_time(t, ms=True))
+        need(back is not None and abs(back - t) < 0.0011, f"fmt_time/parse_time round trip {t} -> {back}")
+    eq(E.fmt_duration(0), "", "fmt_duration 0")
+    eq(E.fmt_duration(None), "", "fmt_duration None")
+    eq(E.fmt_duration(3725), "1:02:05", "fmt_duration")
+    eq(E.fmt_bytes(0), "?", "fmt_bytes 0")
+    eq(E.fmt_bytes(1536), "1.5 KB", "fmt_bytes")
+    eq(E.fmt_bytes(5 * 1024 ** 4), "5.0 TB", "fmt_bytes TB")
+    c = E.Cut(10, 5)
+    eq(c.length, 0.0, "Cut length never negative")
+    return f"{len(TIMES)} times"
+
+
+# ---- keys -------------------------------------------------------------------------------------------------------
+def keys(workdir):
+    k = "0123456789abcdef0123456789ABCDEF"
+    eq(E.parse_key(k), k.lower(), "hex key")
+    eq(E.parse_key("0x" + k), k.lower(), "0x key")
+    eq(E.parse_key(f'  "{k}"  '), k.lower(), "quoted key")
+    eq(E.parse_key(""), "", "empty key")
+    eq(E.parse_key(None), "", "None key")
+    for bad in ("xyz", "0123", k + "0", "0x", "zz" * 16, "01 23", "\x00" * 32):
+        try:
+            E.parse_key(bad)
+        except ValueError:
+            continue
+        raise C.Fail(f"parse_key({bad!r}) accepted")
+    raw_key = os.path.join(workdir, "raw.key")
+    with open(raw_key, "wb") as f:
+        f.write(bytes(range(16)))
+    eq(E.parse_key(raw_key), bytes(range(16)).hex(), "16-byte key file")
+    hex_key = os.path.join(workdir, "hex.key")
+    with open(hex_key, "w") as f:
+        f.write(k + "\n")
+    eq(E.parse_key(hex_key), k.lower(), "hex key file")
+    junk = os.path.join(workdir, "junk.key")
+    with open(junk, "wb") as f:
+        f.write(os.urandom(150))
+    try:
+        E.parse_key(junk)
+        raise C.Fail("a random 150-byte file was taken as a key")
+    except ValueError:
+        pass
+    eq(E.parse_iv("1"), "0" * 31 + "1", "short IV padded")
+    eq(E.parse_iv("0xABC"), "0" * 29 + "abc", "0x IV")
+    eq(E.parse_iv(""), "", "empty IV")
+    eq(E.parse_iv(None), "", "None IV")
+    for bad in ("g", "1" * 33, "0x" + "1" * 33, "12 34"):
+        try:
+            E.parse_iv(bad)
+        except ValueError:
+            continue
+        raise C.Fail(f"parse_iv({bad!r}) accepted")
+
+
+# ---- names ------------------------------------------------------------------------------------------------------
+def names():
+    cases = [("Normal title", "Normal title", 0), ("A: B?", "A： B？", 1), ("  spaces  ", "spaces", 0),
+             ("ends with dot.", "ends with dot", 1), ("dots...", "dots", 1), ("CON", "CON_", 1), ("con.txt", "con_.txt", 1),
+             ("LPT9", "LPT9_", 1), ("COM10", "COM10", 0), ("nul ", "nul_", 1), ("tab\there", "tabhere", 1),
+             ("a/b\\c", "a⧸b⧹c", 1), ("", "fb", 1), ("   ", "fb", 1), ("...", "fb", 2), ("\x00\x01", "fb", 2),
+             ("😀" * 100, "😀" * 90, 1), ("é" * 300, "é" * 180, 1)]
+    for raw, want, nproblems in cases:
+        got, problems = N.check(raw, "fb")
+        eq(got, want, f"check({raw[:20]!r})")
+        need(len(problems) >= nproblems, f"check({raw[:20]!r}) problems {problems}")
+        if nproblems == 0:
+            eq(problems, [], f"check({raw!r}) gave problems")
+        need(N.length(got) <= N.MAX_LEN, f"check({raw[:20]!r}) too long")
+        need(got == got.strip() and not got.endswith("."), f"check({raw[:20]!r}) ends badly: {got!r}")
+        need(not any(c in got for c in '<>:"/\\|?*') and not any(ord(c) < 32 for c in got),
+             f"check({raw[:20]!r}) kept a forbidden character: {got!r}")
+    # a cut through an emoji ZWJ sequence leaves no loose joiner
+    family = "👨\u200d👩\u200d👧" * 60
+    got = N.shorten(family, 50)
+    need(not got.endswith(("\u200d", "\ufe0f")), f"shorten left a joiner: {got[-3:]!r}")
+    need(N.length(got) <= 50, "shorten too long")
+    # plan: duplicates in the queue and files in the folder
+    files = {"song.mp3", "song (2).mp3", "clip.en.srt"}
+    p = N.plan([(1, "Song", "t", "mp3"), (2, "song", "t", "mp3"), (3, "Song", "t", "mp4"), (4, "clip", "t", "mp4",
+                                                                                          ["en.srt"]),
+                (5, "", "Title?", "mp3"), (6, "", "", "mp3")], "C:\\Out", files)
+    eq(p[1].final, "Song (3)", "plan existing")
+    eq(p[2].final, "song (4)", "plan dup after existing")
+    eq(p[3].final, "Song", "plan other ext")
+    eq(p[4].final, "clip (2)", "plan subtitle file taken")
+    eq(p[5].final, "Title？", "plan empty name takes title")
+    eq(p[6].final, "video", "plan nothing at all")
+    # a deep folder leaves less room for the name
+    deep = "C:\\" + "\\".join(["folder"] * 30)
+    r = N.room(deep)
+    need(10 <= r < N.MAX_LEN, f"room({len(deep)} chars) = {r}")
+    long_plan = N.plan([(1, "x" * 300, "t", "mp4")], deep, set())
+    need(len(deep) + 1 + len(long_plan[1].final) + 4 <= 260 or r == 10, "plan in a deep folder goes over 260")
+    eq(E.safe_filename(None), "video", "safe_filename None")
+    return f"{len(cases)} names"
+
+
+# ---- chapters ---------------------------------------------------------------------------------------------------
+def chapters():
+    ch = [dict(c) for c in C.CHAPTERS]
+    eq([(c["start_time"], c["end_time"], c["title"]) for c in E.clip_chapters(ch, E.Cut(2, 10))],
+       [(0.0, 2.0, "Intro"), (2.0, 6.0, "Middle part"), (6.0, 8.0, "End")], "clip_chapters")
+    eq(len(E.clip_chapters(ch, E.Cut(3.5, 10))), 2, "a sliver under 1 s at the start is dropped")
+    eq([c["title"] for c in E.clip_chapters(ch, E.Cut(5, 5.5))], ["Middle part"], "cut shorter than a second")
+    eq(E.clip_chapters(None, E.Cut(0, 5)), [], "no chapters")
+    eq(E.clip_chapters([], E.Cut(0, 5)), [], "empty chapters")
+    eq(E.clip_chapters(ch, E.Cut(20, 30)), [], "cut past the end")
+    open_end = [{"start_time": 0, "title": "a"}, {"start_time": 5, "title": "b"}]
+    eq([(c["start_time"], c["end_time"]) for c in E.clip_chapters(open_end, E.Cut(0, 9), 9)], [(0.0, 5.0), (5.0, 9.0)],
+       "chapters without end times")
+    meta = {"title": 'T "q" & <x>', "channel": "Ch; = #", "url": "https://u"}
+    weird = ch + [{"start_time": 3700.0, "end_time": None, "title": "A --> B\nnew line"},
+                  {"start_time": None, "title": ""}]
+    for fmt, _label in E.CHAPTER_FORMATS:
+        for rows in (ch, weird, []):
+            text = E.chapters_text(rows, fmt, meta, duration=4000, audio_file="a.mp3")
+            need(isinstance(text, str), f"chapters_text {fmt}")
+            if fmt == "JSON":
+                import json
+
+                data = json.loads(text)
+                eq(len(data["chapters"]), len(rows), "JSON chapter count")
+            if fmt == "Matroska XML" and rows:
+                import xml.dom.minidom
+
+                xml.dom.minidom.parseString(text.split("\n", 2)[2] if False else text.replace(
+                    '<!DOCTYPE Chapters SYSTEM "matroskachapters.dtd">', ""))
+            if fmt == "WebVTT" and rows is weird:
+                need(text.count("-->") == len(rows), "WebVTT: a title with --> broke the cue lines")
+    yt = E.chapters_text(ch, "YouTube")
+    eq(yt.splitlines(), ["0:00 Intro", "0:04 Middle part", "0:08 End"], "YouTube chapters")
+    cue = E.chapters_text([{"start_time": 61.52, "end_time": 70, "title": "x"}], "CUE", {}, 70, "a.flac")
+    need("INDEX 01 01:01:39" in cue and 'FILE "a.flac" WAVE' in cue, f"CUE times: {cue}")
+    return ""
+
+
+# ---- subtitles --------------------------------------------------------------------------------------------------
+def subtitles():
+    srt = ("1\n00:00:01,000 --> 00:00:03,000\nOne\n\n2\n00:00:05,000 --> 00:00:07,500\nTwo\nlines\n\n"
+           "3\n00:00:09,000 --> 00:00:11,000\nThree\n")
+    out = E.clip_srt(srt, 2, 10)
+    eq(out.count("-->"), 3, "clip_srt keeps cues over the edges")
+    need("00:00:00,000 --> 00:00:01,000" in out and "00:00:07,000 --> 00:00:08,000" in out, f"clip_srt times {out}")
+    eq(E.clip_srt(srt, 20, 30), "", "clip_srt past the end")
+    eq(E.clip_srt("", 0, 5), "", "clip_srt empty")
+    eq(E.clip_srt("garbage\n\nmore garbage", 0, 5), "", "clip_srt garbage")
+    eq(E.clip_srt(srt.replace("\n", "\r\n"), 0, None).count("-->"), 3, "clip_srt CRLF, open end")
+    s = E.Settings(subs_prefs=["es", "en", "EN"])
+    eq(E.pick_subtitles(s, ["en-US", "es-419", "fr"]), ["es-419", "en-US"], "pick_subtitles prefix")
+    s.subs_langs = ["fr", "de"]
+    eq(E.pick_subtitles(s, ["en", "fr"]), ["fr"], "pick_subtitles chosen")
+    eq(E.pick_subtitles(E.Settings(subs_prefs=None), ["en"]), [], "pick_subtitles None prefs")
+    eq(E.iso639_2("en-US"), "eng", "iso639_2")
+    eq(E.iso639_2("iw"), "heb", "iso639_2 old code")
+    eq(E.iso639_2("xx"), "und", "iso639_2 unknown")
+    eq(E.iso639_2("fil"), "fil", "iso639_2 3-letter")
+    eq(E.iso639_2(""), "und", "iso639_2 empty")
+    eq(E.wants_subs(E.Settings(mode="Audio only", subs_embed=True)), False, "no subtitles in audio")
+    eq(E.wants_subs(E.Settings(mode="Audio only", subs_file=True)), True, "subtitle files with audio")
+
+
+# ---- errors and other text ---------------------------------------------------------------------------------------
+def errors():
+    eq(E.clean_error("ERROR: [youtube] dQw4w9WgXcQ: Video unavailable. This video is private"),
+       "Video unavailable. This video is private", "clean_error")
+    eq(E.clean_error(""), "Unknown error", "clean_error empty")
+    eq(E.clean_error("\x1b[0;31mERROR:\x1b[0m unable to download video data: HTTP Error 403: Forbidden"),
+       "unable to download video data: HTTP Error 403: Forbidden", "clean_error terminal colours")
+    eq(E.clean_error("ERROR: "), "Unknown error", "clean_error only ERROR")
+    need("cookies" not in E.clean_error("ERROR: [youtube] abcdefg: Sign in. Use --cookies-from-browser"),
+         "clean_error kept command-line advice")
+    eq(E.block_reason("ERROR: [youtube] x: Sign in to confirm you're not a bot"),
+       "YouTube wants to confirm you're not a bot", "block_reason bot")
+    eq(E.block_reason("HTTP Error 429: Too Many Requests"), "YouTube is limiting requests for now", "block 429")
+    eq(E.block_reason("ERROR: [instagram] x: HTTP Error 429"), "Instagram is limiting requests for now",
+       "block instagram")
+    eq(E.block_reason("Sign in to confirm your age"), "", "age is not a block")
+    eq(E.block_reason(""), "", "block empty")
+    need("no video" in E.clean_error("ERROR: [twitter] 123: No video could be found in this tweet"),
+         "x no video")
+    raw = {"uploader": "Name", "description": "First line https://t.co/abc\nsecond"}
+    eq(E.social_title(raw), "Name - First line", "social_title")
+    eq(E.social_title(raw, 2, 3), "Name - First line (2 of 3)", "social_title part")
+    eq(E.social_title({}), "Video", "social_title empty")
+    eq(E.social_title({"description": "x" * 200}).endswith("…"), True, "social_title long")
+    eq(E.stream_title("https://cdn.example/My%20Show/ep1/index.m3u8", "index"), "ep1", "stream_title folder")
+    eq(E.stream_title("https://cdn.example/1080p/abcdef0123456789abcdef/index.m3u8", "index"), "cdn.example",
+       "stream_title host")
+    eq(E.stream_title("https://cdn.example/index.m3u8", "Real name"), "Real name", "stream_title real")
+    tags = E.source_tags({"webpage_url": "u", "title": "t\0x", "uploader_url": "https://www.youtube.com/@a%20b"})
+    eq(tags.get("CHANNEL_HANDLE"), "@a b", "source_tags handle")
+    eq(tags.get("ORIGINAL_TITLE"), "tx", "source_tags drops NUL")
+    eq(E.source_tags({}), {}, "source_tags empty")
+    eq(E.short_side({"width": 720, "height": 1280}), 720, "short_side portrait")
+    eq(E.short_side({"width": 1920, "height": 888}), 1080, "short_side wide film")
+    eq(E.short_side({"height": 480}), 480, "short_side no width")
+    eq(E.is_portrait({"formats": [{"width": 720, "height": 1280}, {"width": 100}]}), True, "is_portrait")
+    eq(E.is_portrait(None), False, "is_portrait None")
+
+
+# ---- settings --------------------------------------------------------------------------------------------------
+def settings():
+    for mode in E.MODES:
+        for vf in E.VIDEO_FORMATS:
+            for af in E.AUDIO_FORMATS:
+                s = E.Settings(mode=mode, video_format=vf, audio_format=af, quality="720p")
+                ext = E.final_ext(s)
+                need(ext and ext.isalnum(), f"final_ext {mode} {vf} {af} = {ext!r}")
+                if mode != E.CHAPTERS_ONLY:
+                    o = E.build_options(s, "C:\\x", "media")
+                    need(o.get("format"), f"build_options {mode} {vf} {af}: no format")
+    raw = {"formats": [{"vcodec": "avc1", "width": 1920, "height": 1080}, {"vcodec": "vp9", "width": 1280,
+                                                                           "height": 720}]}
+    eq(E.needs_vp9_conversion(raw, E.Settings(video_format="WebM · VP9/AV1")), True, "vp9 conversion needed")
+    eq(E.needs_vp9_conversion(raw, E.Settings(video_format="WebM · VP9/AV1", quality="720p")), False,
+       "vp9 conversion not needed at 720p")
+    eq(E.needs_vp9_conversion(None, E.Settings(video_format="WebM · VP9/AV1")), False, "vp9 None raw")
+    s = E.Settings(subs_prefs=["en"])
+    t = s.copy()
+    t.subs_prefs.append("ja")
+    eq(s.subs_prefs, ["en"], "Settings.copy shares lists")
+
+
+def main():
+    workdir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.environ.get("TEMP", "."), "ytd_units")
+    r = C.Results(workdir, "units")
+    r.case("links", links)
+    r.case("times", times)
+    r.case("keys", keys, workdir)
+    r.case("names", names)
+    r.case("chapters", chapters)
+    r.case("subtitles", subtitles)
+    r.case("errors", errors)
+    r.case("settings", settings)
+    r.finish()
+
+
+if __name__ == "__main__":
+    main()

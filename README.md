@@ -47,7 +47,7 @@ To avoid it, the app asks YouTube as little as possible: each video is read once
 
 ## Files
 
-- `ytdl_app.py`: entry point; `--selftest URL OUTDIR` runs the download engine without a window and writes `selftest.txt`
+- `ytdl_app.py`: entry point; `--selftest URL OUTDIR` runs the download engine without a window and writes `selftest.txt`; `--selftest-ui OUTDIR` runs the window test
 - `ytdown/engine.py`: everything yt-dlp: link types, playlist/video info, option building, downloading, cover art and cutting steps
 - `ytdown/names.py`: file name rules (valid on Windows, unique in the queue and the folder)
 - `ytdown/cutter.py`: the cut window (preview, timeline, waveform, handles)
@@ -57,6 +57,9 @@ To avoid it, the app asks YouTube as little as possible: each video is read once
 - `ytdown/queue_view.py`: the queue, drawn on one canvas (only visible cards are drawn)
 - `ytdown/ytdlp_loader.py`: loads the external `yt-dlp` file, updates it, first-run download
 - `ytdown/help.py`: the in-app guide
+- `ytdown/procs.py`: the app's child processes (its ffmpeg is stopped when the window closes)
+- `ytdown/testkit.py`, `ytdown/uitest.py`: test server, test media and the window test (in the exe for `--selftest-ui`)
+- `tests`: the test suites (see Tests)
 - `make_ytdlp_deps.py`: lists the standard-library modules yt-dlp needs so the exe includes them (run by build.bat)
 - `ytdown/widgets.py`: themed menus, dropdowns, pills, dialogs, thumbnail loader
 - `ytdown/theme.py`: colors (light/dark pairs) and fonts
@@ -64,3 +67,28 @@ To avoid it, the app asks YouTube as little as possible: each video is read once
 - `build.bat`: builds `dist\YouTubeDownloader.exe` with PyInstaller and downloads `dist\yt-dlp`
 
 Run from source: `.venv\Scripts\python.exe ytdl_app.py`
+
+## Tests
+
+Run with the app's own venv (it has yt-dlp and ffmpeg); each writes its results to `WORKDIR\<suite>.txt` and exits
+with code 1 when anything failed. Nothing goes to YouTube except `test_exe.py --live`: the downloads come from a local
+test web server that serves made-up videos (`ytdown/testkit.py`) and can misbehave on purpose.
+
+- `tests\test_units.py WORKDIR`: links, names, times, keys, chapters, subtitles, errors and settings, with odd inputs (seconds)
+- `tests\test_fuzz.py WORKDIR [--rounds N] [--seed N]`: random text into every parser, and broken `queue.json` /
+  `settings.json` files and rows: nothing crashes, names stay valid, readable videos are kept (seconds)
+- `tests\test_local.py WORKDIR [--quick] [--cpu]`: every mode, format, quality, cover style, chapters format,
+  subtitles choice and cut, downloaded for real and checked with ffmpeg; `--cpu` repeats the re-encodes with the
+  graphics card encoders hidden (about 5 minutes)
+- `tests\test_robust.py WORKDIR [net,cancel,folders]`: dropped connections, 429/403/404/500, garbage, slow and wrong
+  sizes, a failing subtitle language or thumbnail, encrypted HLS (key withheld / given / wrong, Referer); cancelling
+  at every step; missing, read-only, deep and odd save folders, a folder deleted mid-download, taken names (about 10
+  minutes)
+- `tests\test_ui.py WORKDIR`: the real window, kept hidden (`ytdown/uitest.py`): damaged saved files, 500 cards
+  (longest freeze), names and cuts kept between runs, downloads, a failure and Retry, closing while processing, every
+  dialog (about 2 minutes). The exe runs the same with `YouTubeDownloader.exe --selftest-ui OUTDIR`.
+- `tests\test_exe.py WORKDIR [EXE] [--live] [--x URL] [--ig URL]`: the built exe: the window test, two copies at once,
+  unpacked files deleted while it runs, yt-dlp missing or damaged, a pending yt-dlp update; `--live` adds the real
+  YouTube self-test and public HLS test streams (about 10 minutes)
+
+Not covered: a disk that fills up mid-download (would need an admin-made virtual disk).

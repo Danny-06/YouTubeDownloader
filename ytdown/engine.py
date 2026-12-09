@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 import yt_dlp
 from yt_dlp.postprocessor.common import PostProcessor
 from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
-from yt_dlp.utils import DownloadCancelled
+from yt_dlp.utils import DownloadCancelled, PostProcessingError
 
 from . import selfrepair
 
@@ -116,7 +116,10 @@ def find_deno():
 
 def base_options():
     opts = {"quiet": True, "no_warnings": True, "noprogress": True, "consoletitle": False, "logger": SilentLogger(),
-            "sleep_interval_requests": 0.75}  # seconds between requests while reading, as in yt-dlp's "sleep" preset
+            "sleep_interval_requests": 0.75,  # seconds between requests while reading, as in yt-dlp's "sleep" preset
+            # a dropped connection continues where it stopped: yt-dlp's command line retries 10 times, but used as a
+            # library it doesn't retry at all unless told (one dropped connection failed the whole download)
+            "retries": 10, "fragment_retries": 10, "file_access_retries": 3}
     ffmpeg = find_ffmpeg()
     if ffmpeg:
         opts["ffmpeg_location"] = ffmpeg
@@ -128,7 +131,7 @@ def base_options():
 
 def clean_error(err):
     """Turn yt-dlp's 'ERROR: [youtube] abc: Video unavailable. ...' into something readable."""
-    msg = str(err)
+    msg = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", str(err))  # (yt-dlp colours its errors when it thinks it's in a terminal)
     social = _social_error(msg)
     if social:
         return social
@@ -268,16 +271,23 @@ def classify_link(url):
 
 def playlist_url(url):
     """https://www.youtube.com/playlist?list=... for a watch?v=..&list=.. link."""
-    qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+    try:
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+    except ValueError:
+        return url
     lid = qs.get("list", [None])[0]
     return f"https://www.youtube.com/playlist?list={lid}" if lid else url
 
 
 def video_url(url):
     """Strip the playlist part from a video link."""
-    u = urllib.parse.urlparse(url)
-    qs = urllib.parse.parse_qs(u.query)
-    if u.hostname and u.hostname.endswith("youtu.be"):
+    try:
+        u = urllib.parse.urlparse(url)
+        qs = urllib.parse.parse_qs(u.query)
+        host = u.hostname
+    except ValueError:
+        return url
+    if host and host.endswith("youtu.be"):
         return f"https://youtu.be{u.path}"
     if "v" in qs:
         return f"https://www.youtube.com/watch?v={qs['v'][0]}"
@@ -333,7 +343,10 @@ def social_url(url):
 
 def post_kind(url):
     """For X / Instagram: 'video' (a post), 'other' (a profile, a story… : let yt-dlp try)."""
-    site, path = site_of(url), urllib.parse.urlparse(url).path
+    site = site_of(url)
+    if site not in SOCIAL:
+        return "other"
+    path = urllib.parse.urlparse(url.strip()).path  # (site_of read it, so it can be read)
     if site == "x" and re.search(r"/status/\d+", path):
         return "video"
     if site == "instagram" and re.search(r"/(?:p|reels?|tv)/[\w-]+", path):
@@ -698,8 +711,11 @@ def _read_key(url):
         m = re.search(r"/status/(\d+)" if site == "x" else r"/(?:p|reels?|tv)/([\w-]+)", path)
         if m:
             return f"{site}:{m.group(1)}" + (f"#{part}" if part else "")
-    u = urllib.parse.urlparse(url)
-    host = (u.hostname or "").lower()
+    try:
+        u = urllib.parse.urlparse(url)
+        host = (u.hostname or "").lower()
+    except ValueError:  # (not a link that can be read: yt-dlp will say so)
+        return url
     if host.endswith("youtu.be"):
         return "yt:" + u.path.strip("/")
     if host.endswith("youtube.com"):
@@ -916,6 +932,86 @@ class Settings:
     def copy(self):
         return Settings(**{k: list(v) if isinstance(v, list) else v for k, v in self.__dict__.items()})
 
+    @classmethod
+    def from_dict(cls, d):
+        """Settings from a saved file (settings.json, queue.json, an imported queue): a value of the wrong type or
+        a choice this version doesn't have becomes the default, so an edited or damaged file can't break the app."""
+        d = d if isinstance(d, dict) else {}
+        s = cls()
+        choices = {"mode": MODES, "video_format": VIDEO_FORMATS, "audio_format": AUDIO_FORMATS,
+                   "audio_quality": AUDIO_QUALITIES, "cover": [c for c, _ in COVER_STYLES],
+                   "chapters_format": list(CHAPTER_EXT), "chapters_file": [""] + list(CHAPTER_EXT),
+                   "subs_format": [f for f, _ in SUBTITLE_FORMATS]}
+        for k, allowed in choices.items():
+            if d.get(k) in allowed:
+                setattr(s, k, d[k])
+        q = d.get("quality")
+        if isinstance(q, str) and (q in ("Best",) + AUDIO_QUALITIES or re.fullmatch(r"[1-9]\d{1,4}p", q)):
+            s.quality = q
+        for k in ("tags", "chapters", "subs_embed", "subs_file"):
+            if isinstance(d.get(k), bool):
+                setattr(s, k, d[k])
+        for k in ("thumb",):
+            if isinstance(d.get(k), str):
+                setattr(s, k, d[k])
+        if isinstance(d.get("audio_lang"), str) and d["audio_lang"]:
+            s.audio_lang = d["audio_lang"]
+        langs = d.get("subs_langs")
+        if isinstance(langs, list):
+            s.subs_langs = [x for x in langs if isinstance(x, str) and x]
+        prefs = d.get("subs_prefs")
+        if isinstance(prefs, list):
+            s.subs_prefs = [x for x in prefs if isinstance(x, str) and x]
+        return s
+
+
+def _number(v, default=0.0):
+    """A saved number (finite, not negative), else default."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf")):
+        return default
+    return max(0.0, float(v))
+
+
+def _text(v, default=""):
+    return v if isinstance(v, str) else default
+
+
+def video_info_from_dict(d):
+    """VideoInfo from a saved file, every field checked (None when it can't be one)."""
+    if not isinstance(d, dict) or not _text(d.get("url")):
+        return None
+    tracks = []
+    for t in d.get("audio_tracks") if isinstance(d.get("audio_tracks"), list) else []:
+        if isinstance(t, (list, tuple)) and len(t) == 2 and (t[0] is None or isinstance(t[0], str)) \
+                and isinstance(t[1], str):
+            tracks.append((t[0], t[1]))
+    heights = [int(h) for h in d.get("heights") if isinstance(h, int) and not isinstance(h, bool) and 0 < h < 100000] \
+        if isinstance(d.get("heights"), list) else []
+    subs = d.get("subtitles")
+    if isinstance(subs, list):
+        subs = [(t[0], t[1]) for t in subs if isinstance(t, (list, tuple)) and len(t) == 2
+                and all(isinstance(x, str) for x in t)]
+    else:
+        subs = None
+    chapters = d.get("chapters")
+    return VideoInfo(video_id=_text(d.get("video_id")), url=d["url"], title=_text(d.get("title")),
+                     channel=_text(d.get("channel")), duration=_number(d.get("duration")),
+                     heights=heights or list(COMMON_HEIGHTS), audio_tracks=tracks or [(None, "Default")],
+                     thumb_url=d.get("thumb_url") if isinstance(d.get("thumb_url"), str) else None,
+                     full=d.get("full") if isinstance(d.get("full"), bool) else True,
+                     chapters=chapters if isinstance(chapters, int) and not isinstance(chapters, bool) else None,
+                     subtitles=subs)
+
+
+def cut_from_dict(d):
+    """A Cut from a saved file, or None when it isn't a usable one."""
+    if not isinstance(d, dict):
+        return None
+    start, end = _number(d.get("start"), None), _number(d.get("end"), None)
+    if start is None or end is None or end <= start:
+        return None
+    return Cut(start, end, d.get("exact") if isinstance(d.get("exact"), bool) else True)
+
 
 def final_ext(s):
     if s.mode == CHAPTERS_ONLY:
@@ -979,12 +1075,9 @@ def parse_time(text):
         h, mi, s = (float(g) if g else 0.0 for g in m.groups())
         return h * 3600 + mi * 60 + s
     parts = text.split(":")
-    if len(parts) > 3:
-        return None
-    try:
-        values = [float(p) for p in parts]
-    except ValueError:
-        return None
+    if len(parts) > 3 or not all(re.fullmatch(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+", p) for p in parts):
+        return None  # (float() also takes "nan", "inf", "1e3" and other scripts' digits)
+    values = [float(p) for p in parts]
     if any(v < 0 for v in values) or any(v >= 60 for v in values[1:]):
         return None
     total = 0.0
@@ -1505,6 +1598,10 @@ def build_options(s, outdir, filename, cut=None, vp9_conversion=False, portrait=
             "bv*+ba/b",
         ])
         opts["merge_output_format"] = "mkv" if vp9_conversion else container  # (WebM can't hold H.264)
+        if not vp9_conversion and container in ("mp4", "mkv"):
+            # a format that has both (YouTube's 360p "18") is taken as it is, without a merge: its MP4 would be kept
+            # though MKV was asked for (WebM: needs_vp9_conversion takes care of what isn't VP9/AV1)
+            opts["postprocessors"].append({"key": "FFmpegVideoRemuxer", "preferedformat": container})
     else:  # video only: a video-only stream, so the file has no audio track
         # (an X GIF is one file that doesn't say it has no sound: taken as it is). Sites that only have streams with
         # both (HLS stream links, often) give one of those, and DropAudioPP takes the sound out.
@@ -1963,7 +2060,15 @@ class CoverArtPP(PostProcessor):
                 else:
                     prepare_cover(im, self.style).save(dst, "JPEG", quality=92)
         except Exception:
-            return [], info  # keep the original thumbnail rather than fail the download
+            # not a picture that can be read (cut off, an error page): the file goes without a cover, rather than
+            # EmbedThumbnail failing the whole download on it
+            for path in (src, dst):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            thumbs[idx].pop("filepath", None)
+            return [], info
         thumbs[idx]["filepath"] = dst
         return [src], info
 
@@ -2049,6 +2154,11 @@ def fetch(url, s, outdir, key, progress_hook=None, pp_hook=None, cut=None, cance
     except DownloadCancelled:
         raise
     except Exception as ex:
+        if isinstance(ex, PostProcessingError) or isinstance(getattr(ex, "exc_info", [None, None])[1],
+                                                             PostProcessingError):
+            # the parts downloaded, but putting them together failed (a damaged part): Retry would take the same
+            # parts again and fail the same way, so it starts over instead
+            remove_work_dir(outdir, key)
         better = is_stream_link(url) and stream_error(ex, url, raw)
         if better:
             raise RuntimeError(better) from ex
@@ -2064,6 +2174,8 @@ def finish(f, filename, pp_hook=None, cut_progress=None, cancelled=None):
     tmp = work_dir(f.outdir, f.key)
     open(os.path.join(tmp, PROCESSING_MARK), "w").close()
     info = _process(f, tmp, pp_hook, cut_progress, cancelled)
+    if cancelled and cancelled():  # (yt-dlp's own converters don't stop on Cancel: the file isn't kept then)
+        raise DownloadCancelled("Cancelled")
     ext = final_ext(f.s)
     produced = os.path.join(tmp, f"media.{ext}")
     if not os.path.isfile(produced):
@@ -2100,7 +2212,8 @@ def write_chapters_file(outdir, name, fmt, chapters, raw, url, duration, audio_f
     target = os.path.join(outdir, f"{unique_base(outdir, name, ext)}.{ext}")
     meta = {"title": raw.get("title"), "channel": raw.get("channel") or raw.get("uploader"),
             "url": raw.get("webpage_url") or url}
-    with open(target + ".part", "w", encoding="utf-8", newline="\r\n") as out:
+    # (errors="replace": a title with half of a broken emoji in it can't be written as UTF-8)
+    with open(target + ".part", "w", encoding="utf-8", errors="replace", newline="\r\n") as out:
         out.write(chapters_text(chapters, fmt, meta, duration, audio_file=audio_file))
     os.replace(target + ".part", target)
     return target

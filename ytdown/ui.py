@@ -17,6 +17,7 @@ import yt_dlp
 
 from . import engine as E
 from . import names as N
+from . import procs
 from . import selfrepair
 from . import ytdlp_loader
 from .version import VERSION
@@ -25,7 +26,7 @@ from .logins import LoginsDialog, describe as describe_logins
 from .stream_dialog import StreamDialog
 from .playlist import PlaylistDialog
 from .subtitles import SubtitlesDialog, defaults_subtitles_label, subtitle_files
-from .queue_store import PENDING, STOPPED, QueueStore, from_dict, to_dict
+from .queue_store import PENDING, STOPPED, QueueStore, from_dict, read_rows, to_dict
 from .queue_view import EDITABLE, Item, VirtualQueue, can_embed_chapters, chapters_menu, ellipsize
 from .widgets import (ChoiceDialog, Dropdown, MenuBar, PopupMenu, ThumbLoader, arrows_leave_selection, button, center_on, dark_titlebar, frozen, grab_free_while_minimized, keep_on_screen,
                       center_screen, click_anywhere, fit_screen, icon, prepare_dialog, req_height, set_window_icon, show_dialog,
@@ -70,20 +71,68 @@ DEFAULT_SITES = ("youtube", "x", "instagram")  # each has its own defaults; YouT
 
 
 def load_settings():
+    """settings.json as a dict ({} when it's missing or unreadable)."""
     try:
-        with open(SETTINGS_FILE, encoding="utf-8") as f:
-            return json.load(f)
+        with open(SETTINGS_FILE, encoding="utf-8-sig") as f:  # (a file saved again by Notepad may have a BOM)
+            data = json.load(f)
     except Exception:
         return {}
+    return data if isinstance(data, dict) else {}
 
 
 def save_settings(data):
+    """Written to a .tmp file first and then put in place, so closing the app (or a crash) while it writes never
+    leaves a half-written settings.json, which would lose every setting."""
     try:
         os.makedirs(SETTINGS_DIR, exist_ok=True)
-        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+        tmp = SETTINGS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
+        os.replace(tmp, SETTINGS_FILE)
     except Exception:
         pass
+
+
+def settings_from(s):
+    """What the window takes from settings.json, each value checked (the file may be damaged or edited by hand):
+    {'site_defaults', 'defaults_site', 'outdir', 'dark', 'log_open', 'x_bird', 'preview_volume', 'logins',
+    'preview_loop', 'log_height'}."""
+    s = s if isinstance(s, dict) else {}
+
+    def saved_settings(d):
+        st = E.Settings.from_dict(d)
+        st.audio_lang = None
+        return st
+    # each site has its own defaults; YouTube's also serve any other site. X and Instagram start as a copy of them
+    site_defaults = {"youtube": saved_settings(s.get("defaults"))}
+    saved = s.get("site_defaults") if isinstance(s.get("site_defaults"), dict) else {}
+    for site in E.SOCIAL:
+        st = saved_settings(saved[site]) if isinstance(saved.get(site), dict) else site_defaults["youtube"].copy()
+        if st.mode == E.CHAPTERS_ONLY:  # posts have no chapters
+            st.mode = "Video + audio"
+        site_defaults[site] = st
+    outdir = s.get("outdir")
+    lg = s.get("logins") if isinstance(s.get("logins"), dict) else {}
+
+    def flag(k, default):
+        return s[k] if isinstance(s.get(k), bool) else default
+
+    def number(k, default, low, high):
+        v = s.get(k)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+            return default
+        return min(high, max(low, v))
+    return {"site_defaults": site_defaults,
+            "defaults_site": s["defaults_site"] if isinstance(s.get("defaults_site"), str)
+            and s["defaults_site"] in site_defaults else "youtube",
+            "outdir": outdir if isinstance(outdir, str) and outdir and os.path.isdir(outdir)
+            else default_download_dir(),
+            "dark": flag("dark", True), "log_open": flag("log_open", True), "x_bird": flag("x_bird", False),
+            "preview_volume": float(number("preview_volume", 80, 0, 100)),
+            "logins": {"browser": lg.get("browser") if lg.get("browser") in E.BROWSERS else "",
+                       "file": lg.get("file") if isinstance(lg.get("file"), str) else ""},
+            "preview_loop": flag("preview_loop", False),
+            "log_height": number("log_height", 118, 40, 2000)}
 
 
 def default_download_dir():
@@ -186,33 +235,19 @@ class App:
         self.root = root
         self.private = private  # nothing from this window is saved: not its videos, not its settings
         arrows_leave_selection(root)
-        s = load_settings()
-        fields = E.Settings.__dataclass_fields__
-
-        def saved_settings(d):
-            st = E.Settings(**{k: v for k, v in (d or {}).items() if k in fields})
-            st.audio_lang = None
-            return st
-        # each site has its own defaults; YouTube's also serve any other site. X and Instagram start as a copy of them
-        self.site_defaults = {"youtube": saved_settings(s.get("defaults"))}
-        saved = s.get("site_defaults") or {}
-        for site in E.SOCIAL:
-            st = saved_settings(saved[site]) if saved.get(site) else self.site_defaults["youtube"].copy()
-            if st.mode == E.CHAPTERS_ONLY:  # posts have no chapters
-                st.mode = "Video + audio"
-            self.site_defaults[site] = st
-        self.defaults_site = s.get("defaults_site") if s.get("defaults_site") in self.site_defaults else "youtube"
-        self.outdir = s.get("outdir") if s.get("outdir") and os.path.isdir(s.get("outdir")) else default_download_dir()
-        self.dark = tk.BooleanVar(value=s.get("dark", True))
-        self.log_open = tk.BooleanVar(value=s.get("log_open", True))
+        s = settings_from(load_settings())
+        self.site_defaults = s["site_defaults"]
+        self.defaults_site = s["defaults_site"]
+        self.outdir = s["outdir"]
+        self.dark = tk.BooleanVar(value=s["dark"])
+        self.log_open = tk.BooleanVar(value=s["log_open"])
         # View > Twitter bird and name for X posts: Twitter's bird on X cards, and "Twitter" in the texts, instead of X
-        self.x_bird = tk.BooleanVar(value=bool(s.get("x_bird", False)))
+        self.x_bird = tk.BooleanVar(value=s["x_bird"])
         E.twitter_name = self.x_bird.get()
         self.signin_warned = set()  # sites whose refused sign-in was already told in the log
-        self.preview_volume = float(s.get("preview_volume", 80))
-        lg = s.get("logins") or {}
-        E.logins.update(browser=lg.get("browser") or "", file=lg.get("file") or "")
-        self.preview_loop = bool(s.get("preview_loop", False))
+        self.preview_volume = s["preview_volume"]
+        E.logins.update(s["logins"])
+        self.preview_loop = s["preview_loop"]
         ctk.set_appearance_mode("dark" if self.dark.get() else "light")
         # CustomTkinter hides and shows the whole window to recolour its title bar: it flickers. apply_theme does it.
         root._deactivate_windows_window_header_manipulation = True
@@ -444,9 +479,7 @@ class App:
         if not path:
             return
         try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-            rows = data["items"]
+            data, rows = read_rows(path)
         except Exception as ex:
             self.log("error", "Couldn't import the queue", f"not a queue file: {ex}")
             return
@@ -772,7 +805,7 @@ class App:
                                       font=T.font(13), text_color=T.TEXT, wrap="word", activate_scrollbars=True,
                                       scrollbar_button_color=T.FIELD_HOVER)
         self.log_box.configure(state="disabled")
-        self.set_log_height(load_settings().get("log_height", 118), save=False)
+        self.set_log_height(settings_from(load_settings())["log_height"], save=False)
         self.apply_log_visibility()
 
     # ---- theme -----------------------------------------------------------------------
@@ -1951,6 +1984,8 @@ class App:
                 return
         self.store.release()
         self.thumbs.shutdown()
+        # yt-dlp's converters (MP3, FLAC, merging) don't watch Cancel: their ffmpeg would go on after the app is gone
+        procs.stop_ffmpeg()
         self.root.destroy()
         if then:
             then()

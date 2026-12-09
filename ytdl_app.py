@@ -3,6 +3,8 @@
     YouTubeDownloader.exe                         opens the app
     YouTubeDownloader.exe --private               a private window: its videos and settings aren't saved
     YouTubeDownloader.exe --selftest URL OUTDIR   headless check of the download engine (writes selftest.txt)
+    YouTubeDownloader.exe --selftest-ui OUTDIR    check of the real window, kept hidden, against a local test
+                                                  server (writes selftest-ui.txt; exit code 1 when it failed)
 """
 
 import os
@@ -73,6 +75,12 @@ def main():
     if len(sys.argv) == 4 and sys.argv[1] == "--selftest":
         selftest(sys.argv[2], sys.argv[3])
         return
+    if len(sys.argv) == 3 and sys.argv[1] == "--selftest-ui":
+        from ytdown import uitest
+
+        ok = uitest.run(sys.argv[2])
+        sys.stdout.flush()
+        os._exit(0 if ok else 1)  # (no waiting for the test server's threads)
     if sys.platform == "win32":
         try:  # own taskbar entry/icon instead of Python's when run from source
             import ctypes

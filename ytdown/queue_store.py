@@ -46,28 +46,42 @@ def _only(cls, data):
 
 
 def from_dict(d):
-    it = Item(d["url"], d.get("title") or "", d.get("channel") or "", d.get("duration") or 0, d.get("video_id") or "")
-    uid = str(d.get("uid") or "")
-    if re.fullmatch(r"[\w-]{4,40}", uid):  # it becomes a folder name
+    """A card from a saved row (queue.json, an imported queue). Every field is checked: a row that isn't a video
+    raises ValueError, a wrong value becomes the default (the file may be damaged, edited, or from another version)."""
+    if not isinstance(d, dict) or not isinstance(d.get("url"), str) or not d["url"].strip():
+        raise ValueError("not a video")
+
+    def text(k):
+        return d.get(k) if isinstance(d.get(k), str) else ""
+    it = Item(d["url"].strip(), text("title"), text("channel"), E._number(d.get("duration")), text("video_id"))
+    uid = d.get("uid")
+    if isinstance(uid, str) and re.fullmatch(r"[\w-]{4,40}", uid):  # it becomes a folder name
         it.uid = uid
-    it.filename = d.get("filename") or ""
-    it.settings = E.Settings(**_only(E.Settings, d.get("settings") or {}))
-    if d.get("info"):
-        it.info = E.VideoInfo(**_only(E.VideoInfo, d["info"]))
-        it.info.audio_tracks = [tuple(t) for t in it.info.audio_tracks]  # JSON has no tuples
-        if it.info.gif:  # no sound to take (queues from before GIFs were told apart)
-            it.settings.mode = "Video only"
-    if d.get("cut"):
-        it.cut = E.Cut(**_only(E.Cut, d["cut"]))
+    it.filename = text("filename")
+    it.settings = E.Settings.from_dict(d.get("settings"))
+    it.info = E.video_info_from_dict(d.get("info"))
+    if it.info is not None and it.info.gif:  # no sound to take (queues from before GIFs were told apart)
+        it.settings.mode = "Video only"
+    it.cut = E.cut_from_dict(d.get("cut"))
     if isinstance(d.get("stream"), dict):
-        E.set_stream(it.url, {k: str(v) for k, v in d["stream"].items()})
+        E.set_stream(it.url, {k: str(v) for k, v in d["stream"].items() if isinstance(v, (str, int, float))})
     if it.info is None:
         it.status = "fetching"
     elif d.get("status") in ("failed", "cancelled"):
-        it.status, it.error, it.detail = d["status"], d.get("error") or "", d.get("detail") or ""
+        it.status, it.error, it.detail = d["status"], text("error"), text("detail")
     else:
         it.status = "ready"
     return it
+
+
+def read_rows(path):
+    """The rows of a queue file (queue.json or an exported queue). Raises ValueError when it isn't one."""
+    with open(path, encoding="utf-8-sig") as f:  # (-sig: a file saved again by Notepad may start with a BOM)
+        data = json.load(f)
+    rows = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("there is no list of videos in it")
+    return data, rows
 
 
 class QueueStore:
@@ -121,8 +135,7 @@ class QueueStore:
             if not os.path.isfile(path):
                 continue
             try:
-                with open(path, encoding="utf-8") as f:
-                    rows = json.load(f)["items"]
+                rows = read_rows(path)[1]
             except Exception:
                 self._set_aside(path)  # unreadable: don't overwrite it
                 continue
@@ -175,4 +188,4 @@ class QueueStore:
         return True
 
 
-__all__ = ["QueueStore", "PENDING", "STOPPED", "to_dict", "from_dict"]
+__all__ = ["QueueStore", "PENDING", "STOPPED", "to_dict", "from_dict", "read_rows"]

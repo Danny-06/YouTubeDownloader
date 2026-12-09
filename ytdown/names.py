@@ -15,8 +15,13 @@ LOOKALIKE = {":": "：", "?": "？", '"': "＂", "*": "＊", "<": "＜", ">": "�
 RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 
 
+def _unsaveable(c):
+    """Control characters, and half of a broken emoji (a lone surrogate: titles can have them, files can't)."""
+    return ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF
+
+
 def _quote(chars):
-    shown = [repr(c)[1:-1] if c.isprintable() else "control characters" for c in chars]
+    shown = [repr(c)[1:-1] if c.isprintable() and not _unsaveable(c) else "control characters" for c in chars]
     shown = list(dict.fromkeys(shown))
     return ", ".join(f"'{c}'" if c != "control characters" else c for c in shown)
 
@@ -53,17 +58,19 @@ def check(raw, fallback="video", max_len=MAX_LEN):
         return fallback, ["The name is empty, so the video title will be used"]
     if name != name.strip():
         name = name.strip()
-    bad = [c for c in name if c in LOOKALIKE or ord(c) < 32]
+    bad = [c for c in name if c in LOOKALIKE or _unsaveable(c)]
     if bad:
-        name = "".join(LOOKALIKE.get(c, "") if (c in LOOKALIKE or ord(c) < 32) else c for c in name)
+        name = "".join(LOOKALIKE.get(c, "") if (c in LOOKALIKE or _unsaveable(c)) else c for c in name)
         problems.append(f"{_quote(bad)} can't be used in file names and will be replaced")
+        name = name.strip()  # (what was taken out may have been between spaces and the edge)
     if name.rstrip(". ") != name:
         name = name.rstrip(". ")
         problems.append("A name can't end with a dot or a space; it will be removed")
     if not name:
         return fallback, problems + ["Nothing is left of the name, so the video title will be used"]
-    if name.split(".")[0].upper().strip() in RESERVED:
-        name = name + "_"
+    first, dot, rest = name.partition(".")
+    if first.upper().strip() in RESERVED:  # (CON.txt is CON too: the '_' goes before the first dot)
+        name = first + "_" + dot + rest
         problems.append(f"'{raw.strip()}' is a reserved name in Windows; '_' will be added")
     if length(name) > max_len:
         name = shorten(name, max_len)
