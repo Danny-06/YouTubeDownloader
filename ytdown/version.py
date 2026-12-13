@@ -1,2 +1,2 @@
 """The app's version: shown in the window title and in Help > About. Raise it with each release."""
-VERSION = "1.0.31"
+VERSION = "1.0.32"

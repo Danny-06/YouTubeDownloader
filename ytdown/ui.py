@@ -1996,6 +1996,8 @@ def run(private=False):
     hold_rescale_while_dragged()   # before the first window: CustomTkinter's scaling check (see screen_moves)
     ctk.set_default_color_theme("blue")
     root = ctk.CTk()
+    from .resize_freeze import install as freeze_layout_while_resized
+    freeze_layout_while_resized(root)   # every window: laid out once when a resize by hand ends, not per pixel
     App(root, private)
     root.mainloop()
 
