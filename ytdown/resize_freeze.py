@@ -5,8 +5,9 @@ step is a WM_WINDOWPOSCHANGED that Tk turns into <Configure> events and a full g
 redraws its canvases): resizing felt slow in every app (user 2026-12-13). `install(root)` subclasses the frame (the Win32
 window that has the border) of every window of the app as it is shown:
 - while Windows' move/size loop runs (WM_ENTERSIZEMOVE .. WM_EXITSIZEMOVE), a WM_WINDOWPOSCHANGED that changes the
-  size is not passed on to Tk: Tk keeps its old size and lays nothing out. A plain move (title bar drag) is passed on
-  as it is (Tk must know where the window is, for menus and dialogs);
+  size is not passed on to Tk: Tk keeps its old size and place and lays nothing out (a left / top edge moves the
+  window too: that move is held back as well, passing it on cost as much as the layout, 2026-12-17). A plain move
+  (title bar drag) is passed on as it is (Tk must know where the window is, for menus and dialogs);
 - the part of the window the content doesn't cover yet is painted with the window's background colour;
 - at WM_EXITSIZEMOVE Tk is told the window's real place and size once (a WM_WINDOWPOSCHANGED built from it), so the
   layout runs one time, at the final size.
@@ -33,7 +34,6 @@ _WM_EXITSIZEMOVE = 0x0232
 _WM_NCDESTROY = 0x0082
 _GWLP_WNDPROC = -4
 _SWP_NOSIZE = 0x0001
-_SWP_NOMOVE = 0x0002
 _SWP_NOZORDER = 0x0004
 _SWP_NOACTIVATE = 0x0010
 
@@ -168,12 +168,11 @@ def _hook(window) -> None:
                     hook.held_back = True
                     # the frame's border and the part the content doesn't cover (children are clipped out)
                     user32.RedrawWindow(h, None, None, _RDW_INVALIDATE | _RDW_ERASE | _RDW_FRAME | _RDW_NOCHILDREN)
-                    if pos.flags & _SWP_NOMOVE:
-                        return 0
-                    # moved and resized together (left / top edge): Tk learns the new place, not the new size
-                    moved = _WindowPos(pos.hwnd, pos.hwndInsertAfter, pos.x, pos.y, pos.cx, pos.cy,
-                                       pos.flags | _SWP_NOSIZE)
-                    return user32.CallWindowProcW(hook.previous, h, message, wparam, ctypes.addressof(moved))
+                    # Moved and resized together (left / top edge) included: Tk learns neither until the drop. Passing
+                    # it the new place (with SWP_NOSIZE) made a left-edge drag cost 1.7-2.5 s of CPU per 60 steps
+                    # against 0.06 s for the right edge (2026-12-17, user: "from the left is really slow"); a plain
+                    # move (title bar) is cheap and still passed on below.
+                    return 0
             elif message == _WM_ERASEBKGND and hook.sizing and hook.held_back and hook.brush:
                 r = wintypes.RECT()
                 if user32.GetClientRect(h, ctypes.byref(r)):
