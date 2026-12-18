@@ -108,6 +108,23 @@ def ensure():
     check()
 
 
+LEFTOVER_AGE = 600  # seconds: a younger unpack folder may belong to a copy that is still starting
+
+
+def _recent(path):
+    """Whether the folder (or a file in its top level) changed in the last LEFTOVER_AGE seconds. A copy started a
+    moment ago unpacks one file at a time, so its folder can be renamed between two files: renaming alone would
+    take it away from under it ("Failed to extract …: fopen: No such file or directory")."""
+    now = time.time()
+    try:
+        times = [os.stat(path).st_mtime, os.stat(path).st_ctime]
+        with os.scandir(path) as it:
+            times += [e.stat(follow_symlinks=False).st_mtime for e in it]
+    except OSError:
+        return True  # (can't tell: leave it)
+    return now - max(times) < LEFTOVER_AGE
+
+
 def remove_leftovers():
     """Delete unpack folders that an earlier copy left behind (closed by force or crashed: its own clean-up never
     ran). Only in the app's own runtime folder, and only folders no running copy uses: Windows refuses to rename
@@ -126,6 +143,8 @@ def remove_leftovers():
     for name in names:
         path = os.path.join(parent, name)
         if not name.startswith("_MEI") or os.path.normcase(os.path.abspath(path)) == here or not os.path.isdir(path):
+            continue
+        if _recent(path):  # another copy may be unpacking into it right now (no file open between two files)
             continue
         if not name.endswith(".old"):
             try:

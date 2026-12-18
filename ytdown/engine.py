@@ -2381,7 +2381,12 @@ def fetch(url, s, outdir, key, progress_hook=None, pp_hook=None, cut=None, cance
             if block_reason(ex) or not re.search(r"HTTP Error 4\d\d", str(ex)) or not (
                     old or "HTTP Error 403" in str(ex)):
                 raise
-            raw = read_raw(url, cancelled)
+            try:
+                raw = read_raw(url, cancelled)
+            except DownloadCancelled:
+                raise
+            except Exception:
+                raise ex from None  # (what went wrong is the download, not the read)
             info = _download_streams(raw, *args)
     except DownloadCancelled:
         raise
