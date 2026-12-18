@@ -63,11 +63,8 @@ LOADERS = 9  # threads reading video info: engine.READ_AT_ONCE for each of three
 PAUSE = (5.0, 10.0)  # seconds between two downloads, what yt-dlp recommends for YouTube
 CANCELLED = "Cancelled. Retry continues where it stopped."
 DEFAULT_QUALITIES = ("Best", "2160p", "1440p", "1080p", "720p", "480p", "360p")
-# what the posts have (the short side: a 720x1280 reel is 720p). Instagram reels: 1080p (newer ones), 720p,
-# 480p / 360p, all H.264; X: up to 1080p
-SITE_QUALITIES = {"youtube": DEFAULT_QUALITIES, "instagram": ("Best", "1080p", "720p", "480p", "360p"),
-                  "x": ("Best", "1080p", "720p", "480p", "360p")}
-DEFAULT_SITES = ("youtube", "x", "instagram")  # each has its own defaults; YouTube's serve other sites too
+# each has its own defaults (sites.py): YouTube, X, Instagram, TikTok, Facebook, SoundCloud, Spotify, and Other sites
+DEFAULT_SITES = E.DEFAULT_SITES
 
 
 def load_settings():
@@ -103,13 +100,18 @@ def settings_from(s):
         st = E.Settings.from_dict(d)
         st.audio_lang = None
         return st
-    # each site has its own defaults; YouTube's also serve any other site. X and Instagram start as a copy of them
+    # each site in DEFAULT_SITES has its own defaults; the others start as a copy of YouTube's (which served every
+    # other site before 1.0.34), SoundCloud and Spotify as Audio only
     site_defaults = {"youtube": saved_settings(s.get("defaults"))}
     saved = s.get("site_defaults") if isinstance(s.get("site_defaults"), dict) else {}
-    for site in E.SOCIAL:
-        st = saved_settings(saved[site]) if isinstance(saved.get(site), dict) else site_defaults["youtube"].copy()
-        if st.mode == E.CHAPTERS_ONLY:  # posts have no chapters
-            st.mode = "Video + audio"
+    for site in DEFAULT_SITES[1:]:
+        if isinstance(saved.get(site), dict):
+            st = saved_settings(saved[site])
+        else:
+            st = site_defaults["youtube"].copy()
+            if site in ("soundcloud", "spotify"):
+                st.mode = "Audio only"
+        st.mode = E.fit_mode(site, st.mode)  # (posts have no chapters, SoundCloud no picture)
         site_defaults[site] = st
     outdir = s.get("outdir")
     lg = s.get("logins") if isinstance(s.get("logins"), dict) else {}
@@ -141,12 +143,12 @@ def default_download_dir():
 
 
 def fit_site(it):
-    """X and Instagram videos have no chapters: Chapters only (from the defaults) becomes Video + audio.
-    X GIFs have no sound: always Video only."""
+    """A mode the site has: posts have no chapters (Chapters only from the defaults becomes Video + audio),
+    SoundCloud has only sound (Audio only). X GIFs have no sound: always Video only."""
     if it.info is not None and it.info.gif:
         it.settings.mode = "Video only"
-    elif E.site_of(it.url) in E.SOCIAL and it.settings.mode == E.CHAPTERS_ONLY:
-        it.settings.mode = "Video + audio"
+    else:
+        it.settings.mode = E.fit_mode(E.site_of(it.url), it.settings.mode)
 
 
 def pick_quality(default, heights):
@@ -334,6 +336,8 @@ class App:
                 info = E.fetch_video(it.url, ticket=ticket)
             except E.MultiVideo as multi:
                 self.call_soon(self._split_post, it, multi)
+            except E.IsPlaylist as pl:
+                self.call_soon(self._became_playlist, it, pl.url)
             except Exception as ex:
                 block = E.block_reason(ex)
                 self.call_soon(self._info_failed, it, E.clean_error(ex), block)
@@ -639,7 +643,7 @@ class App:
         head.grid(row=0, column=0, sticky="ew", pady=(10, 6), **pad)
         ctk.CTkLabel(head, text="Defaults for", font=T.font(15, "bold"), text_color=T.TEXT, anchor="w").pack(
             side="left")
-        self.d_site = Dropdown(head, [(k, E.site_name(k)) for k in DEFAULT_SITES], self.defaults_site,
+        self.d_site = Dropdown(head, [(k, E.defaults_name(k)) for k in DEFAULT_SITES], self.defaults_site,
                                command=self._default_site, width=150, height=30)
         self.d_site.pack(side="right")
 
@@ -850,7 +854,8 @@ class App:
             self.add_links(text)
 
     def add_links(self, text):
-        urls = re.findall(r"https?://\S+", text) or [t for t in text.split() if "." in t]
+        urls = re.findall(r"https?://\S+|spotify:(?:track|album|playlist|artist):\w+", text) or \
+            [t for t in text.split() if "." in t]
         if not urls:
             self.log("warn", "That doesn't look like a link", ellipsize(text.strip(), 60))
             return
@@ -937,6 +942,14 @@ class App:
         self.refresh_queue_header()
         self.schedule_names()
 
+    def _became_playlist(self, it, url):
+        """A link read as one video is a list (a channel, an album, a set on a site the app doesn't know the links
+        of): its card goes, and the playlist picker opens for it."""
+        if it not in self.items or it.status != "fetching":
+            return
+        self.remove_items([it])
+        self.read_playlist(url)
+
     def _info_known(self, it, info):
         """A playlist video was read, for its download or cut."""
         if it.info is None or it.info.full:
@@ -1009,7 +1022,9 @@ class App:
 
     def _add_entries(self, entries):
         for e in entries:
-            info = E.light_info(e) if e.title and E.classify_link(e.url) == "video" else None
+            # (a list that only gives ids, as Dailymotion's: the card is read, so it shows the real title)
+            info = E.light_info(e) if e.title and e.title != e.video_id and E.classify_link(e.url) == "video" \
+                else None
             self.add_video(e.url, e.title, e.channel, e.duration, e.video_id, layout=False, info=info)
         self.queue.schedule_layout()
         self.refresh_queue_header()
@@ -1105,8 +1120,9 @@ class App:
         E.signin_refused.clear()  # (a new sign-in gets its own chance)
         self.signin_warned.clear()
         self.save()
-        again = [it for it in self.items if E.site_of(it.url) in E.SOCIAL and it.status in ("unavailable", "blocked")]
-        self.log("info", f"Sign-ins for {E.site_name('x')} and Instagram", describe_logins(E.logins) +
+        again = [it for it in self.items if E.site_info(it.url) and E.site_info(it.url).login
+                 and (it.status in ("unavailable", "blocked") or it.status == "failed" and it.info is None)]
+        self.log("info", "Sign-ins", describe_logins(E.logins) +
                  (f"; loading {len(again)} video{'s' if len(again) != 1 else ''} again" if again else ""))
         self._reload(again)
 
@@ -1159,7 +1175,7 @@ class App:
 
     def defaults_for(self, url):
         """The defaults a new card from this link starts with."""
-        return self.site_defaults.get(E.site_of(url)) or self.site_defaults["youtube"]
+        return self.site_defaults[E.defaults_key(E.site_of(url))]
 
     def _default_site(self, site):
         self.defaults_site = site
@@ -1168,13 +1184,14 @@ class App:
 
     def _show_site_defaults(self):
         site, d = self.defaults_site, self.defaults
-        social = site in E.SOCIAL
-        values = [v for k, v in self.seg_values.items() if not (social and k == E.CHAPTERS_ONLY)]
+        modes = E.site_modes(site)
+        d.mode = E.fit_mode(site, d.mode)
+        values = [v for k, v in self.seg_values.items() if k in modes]
         self.mode_seg.configure(values=values)
         for i in range(len(values), len(self.seg_values)):  # (it keeps a dropped button's column stretching)
             self.mode_seg.grid_columnconfigure(i, weight=0, minsize=0)
         self.mode_seg.set(self.seg_values.get(d.mode, "Video"))
-        qualities = SITE_QUALITIES.get(site, DEFAULT_QUALITIES)
+        qualities = E.site_qualities(site)
         if d.quality not in qualities:  # (e.g. 2160p copied from YouTube's: above all the site has, so Best)
             n = int(d.quality.rstrip("p")) if d.quality.rstrip("p").isdigit() else 0
             fits = [q for q in qualities[1:] if int(q.rstrip("p")) <= n]
@@ -1217,7 +1234,9 @@ class App:
 
     def _defaults_subtitles(self):
         PopupMenu.close_current()
-        if SubtitlesDialog.ask(self.root, self.defaults, None, "Defaults for new YouTube videos"):
+        heading = (f"Defaults for new {E.defaults_name(self.defaults_site)} videos" if self.defaults_site != "other"
+                   else "Defaults for new videos from other sites")
+        if SubtitlesDialog.ask(self.root, self.defaults, None, heading):
             self.refresh_default_fields()
             self.save()
 
@@ -1244,12 +1263,13 @@ class App:
         self.chapters_help.configure(text=CHAPTER_FORMAT_HELP.get(self.defaults.chapters_format, "") +
                                      "\n\nNothing is downloaded. With a cut: the chapters in it, timed from its start.")
         self.checks.grid_remove() if chapters else self.checks.grid()
-        social = self.defaults_site in E.SOCIAL  # posts have neither chapters nor subtitles
+        extras = E.site_extras(self.defaults_site)  # posts have neither chapters nor subtitles
         for b in (self.chapters_btn, self.subs_btn):
             b.pack_forget()
-            if not social:
+            if extras:
                 b.pack(fill="x", pady=(6, 0))
-        self.apply_btn.configure(text=f"Apply to {E.site_name(self.defaults_site)} videos in queue")
+        self.apply_btn.configure(text=f"Apply to {E.defaults_name(self.defaults_site)} videos in queue"
+                                 if self.defaults_site != "other" else "Apply to other sites' videos in queue")
         self.chapters_btn.configure(text=defaults_chapters_label(self.defaults))
         self.subs_btn.configure(text=defaults_subtitles_label(self.defaults))
         self.format_help.configure(text=E.VIDEO_FORMAT_HELP.get(self.defaults.video_format, ""))
@@ -1275,7 +1295,8 @@ class App:
                 it.card.refresh_controls()
             n += 1
         self.schedule_names()
-        self.log("info", f"Applied the {E.site_name(self.defaults_site)} defaults to {n} video{'s' if n != 1 else ''}")
+        self.log("info", f"Applied the {E.defaults_name(self.defaults_site)} defaults to {n} "
+                         f"video{'s' if n != 1 else ''}")
 
     def update_folder_label(self):
         self.folder_label.configure(text=self.short_outdir())
@@ -1816,7 +1837,8 @@ class App:
         os.startfile(SETTINGS_DIR)
 
     def _placeholder(self):
-        return f"Paste a link: YouTube (a video, a playlist or a channel), {E.site_name('x')} or Instagram"
+        return (f"Paste a link: YouTube (a video, a playlist or a channel), {E.site_name('x')}, Instagram, TikTok, "
+                "SoundCloud, Spotify, Twitch…")
 
     def apply_x_name(self):
         """View > Twitter bird and name for X posts was toggled."""
@@ -1828,20 +1850,22 @@ class App:
     def _show_x_name(self):
         """The texts that name X: "Twitter" instead while the option is on."""
         x = E.site_name("x")
-        self.tagline.configure(text=f"Videos from YouTube, {x} and Instagram: paste links, tune each video, download."
+        self.tagline.configure(text=f"Videos from YouTube, {x}, Instagram, TikTok, SoundCloud, Spotify and more: "
+                                    "paste links, tune each video, download."
                                if not self.private else
                                "Private window: its videos and settings are not kept after it's closed.")
-        self.signins_entry["label"] = f"Sign-ins for {x} and Instagram…"
+        self.signins_entry["label"] = "Sign-ins…"
         self.link_entry.configure(placeholder_text=self._placeholder())
-        self.d_site.set_values([(k, E.site_name(k)) for k in DEFAULT_SITES], self.defaults_site)
+        self.d_site.set_values([(k, E.defaults_name(k)) for k in DEFAULT_SITES], self.defaults_site)
         self.refresh_default_fields()  # (the Apply button names the site)
 
     def about(self):
         where = os.path.dirname(os.path.dirname(yt_dlp.__file__))
         source = "the yt-dlp file next to the app" if os.path.isfile(where) else where
         ChoiceDialog.ask(self.root, f"{APP_NAME} v{VERSION}",
-                         f"Downloads videos from YouTube, {'Twitter (X)' if E.twitter_name else 'X (Twitter)'} "
-                         "and Instagram.\n\n"
+                         f"Downloads videos from YouTube, {'Twitter (X)' if E.twitter_name else 'X (Twitter)'}, "
+                         "Instagram, TikTok, Facebook, SoundCloud, Twitch, Dailymotion, Niconico and other sites, "
+                         "and Spotify tracks (found on YouTube).\n\n"
                          f"yt-dlp {yt_dlp.version.__version__}  ({source})\n"
                          f"ffmpeg: {'built in' if E.find_ffmpeg() else 'not found'}\n"
                          f"deno: {'found' if E.find_deno() else 'not installed (optional)'}\n\n"
@@ -1916,7 +1940,7 @@ class App:
             return {k: v for k, v in st.__dict__.items() if k != "audio_lang"}
         save_settings({
             "defaults": plain(self.site_defaults["youtube"]),  # (where earlier versions keep their one set)
-            "site_defaults": {site: plain(self.site_defaults[site]) for site in E.SOCIAL},
+            "site_defaults": {site: plain(self.site_defaults[site]) for site in DEFAULT_SITES[1:]},
             "defaults_site": self.defaults_site,
             "outdir": self.outdir,
             "logins": dict(E.logins),

@@ -1,4 +1,4 @@
-"""File > Sign-ins for X and Instagram: which browser's sign-ins (or which cookies.txt file) yt-dlp uses for posts
+"""File > Sign-ins (X, Instagram, TikTok, Facebook, Twitch, Niconico, Iwara): which browser's sign-ins (or which cookies.txt file) yt-dlp uses for posts
 that are shown only to signed-in people. YouTube is never sent them (see engine.login_options)."""
 import os
 from tkinter import filedialog
@@ -35,17 +35,18 @@ class LoginsDialog(ctk.CTkToplevel):
     def __init__(self, parent, logins):
         super().__init__(parent, fg_color=T.BG)
         x = E.site_name("x")  # X, or Twitter with View > Twitter bird and name
-        prepare_dialog(self, parent, f"Sign-ins for {x} and Instagram")
+        prepare_dialog(self, parent, "Sign-ins")
         self.resizable(False, False)
         self.result = None
         self.file = logins.get("file") or ""
         card = ctk.CTkFrame(self, fg_color="transparent")
         card.pack(fill="both", expand=True, padx=24, pady=(22, 18))
-        ctk.CTkLabel(card, text=f"Sign-ins for {x} and Instagram", font=T.font(17, "bold"), text_color=T.TEXT,
+        ctk.CTkLabel(card, text="Sign-ins", font=T.font(17, "bold"), text_color=T.TEXT,
                      anchor="w").pack(fill="x")
-        ctk.CTkLabel(card, text=f"Instagram shows most posts, and {x} some (age-restricted, protected), only to people "
-                     "who are signed in. The app can use the sign-ins of your browser: be signed in to the site there. "
-                     f"They're used for {x} and Instagram only, never for YouTube.\n\nChrome and Edge lock their "
+        ctk.CTkLabel(card, text=f"Instagram shows most posts, and {x}, TikTok, Facebook, Twitch, Niconico and Iwara "
+                     "some (age-restricted, private, subscribers only), only to people who are signed in. The app can "
+                     "use the sign-ins of your browser: be signed in to the site there. "
+                     f"They're used for {E.login_site_names()} only, never for YouTube.\n\nChrome and Edge lock their "
                      "sign-ins, so they often can't be read: Firefox works best. Else export a cookies.txt file with "
                      "a browser extension and choose it here.",
                      font=T.font(13), text_color=T.MUTED, anchor="w", justify="left",

@@ -15,9 +15,31 @@ GUIDE = [
         "Paste a YouTube link in the box at the top and press Add (or Enter). A video, a playlist, a channel, or "
         "several links at once all work. Paste adds whatever is on the clipboard.",
         "Each video gets a card in the queue. Change what you like on the card, then press Download all.",
-        "The small tile at the top left of a card's picture shows where the video is from: YouTube, {X} or "
-        "Instagram. View > Twitter bird and name for X posts shows the blue bird, and says Twitter in the app, "
-        "instead of the X.",
+        "The small tile at the top left of a card's picture shows where the video is from: YouTube, {X}, "
+        "Instagram, TikTok, SoundCloud, Spotify and the other sites below. View > Twitter bird and name for X posts "
+        "shows the blue bird, and says Twitter in the app, instead of the X.",
+    ]),
+    ("Other sites", [
+        "Links from TikTok, Facebook, SoundCloud, Twitch (videos and clips), Dailymotion, Niconico, Iwara, "
+        "Pornhub, XVideos, XNXX, xHamster, RedTube, YouPorn, SpankBang, Eporner, TNAFlix, Txxx, Rule34Video and "
+        "PeekVids work like YouTube's, and so do most other video sites (whatever yt-dlp knows).",
+        "A channel, a user's page, a SoundCloud set or a Twitch videos page opens the playlist window, as a "
+        "YouTube playlist does.",
+        "SoundCloud has only sound: its cards are always Audio only.",
+        "TikTok, Facebook, SoundCloud, Spotify and Other sites have their own defaults (the site at the top of the "
+        "Defaults panel). Sites that have neither chapters nor subtitles show neither button.",
+        "Some videos are shown only to signed-in people (TikTok, Facebook, Twitch subscribers, Niconico, Iwara): "
+        "File > Sign-ins uses your browser's sign-ins for those sites too.",
+    ]),
+    ("Spotify", [
+        "Paste a Spotify track, album, playlist or artist link (open.spotify.com/…, or a spotify: link). An album, "
+        "a playlist or an artist (their popular tracks) opens the playlist window.",
+        "Spotify's own sound is copy-protected, so the app finds the same recording on YouTube: an upload with the "
+        "track's title and artist, about as long, and not a cover, live, remix, sped-up or instrumental version "
+        "unless the track is one. Its card says what Spotify calls it.",
+        "The file's tags (title, artist, album, track number, year) and cover come from Spotify; the YouTube upload "
+        "it was taken from, and the Spotify link, are in its comment. Right-click > Open in browser shows the track.",
+        "Spotify's defaults start as Audio only. Video + audio takes the YouTube video of the song.",
     ]),
     ("{X} and Instagram", [
         "Paste the link of a post (x.com/…/status/…, twitter.com, instagram.com/p/… or /reel/…). A post with "
@@ -26,8 +48,8 @@ GUIDE = [
         "Their cards have no Chapters or Subtitles buttons: these sites have neither. Cut, the formats, audio only "
         "and the thumbnail work as for YouTube.",
         "{X} GIFs are short videos without sound: their cards are always Video only.",
-        "Instagram shows most posts, and {X} some, only to people who are signed in. In File > Sign-ins for {X} and "
-        "Instagram, choose the browser you're signed in with (Firefox works best: Chrome and Edge lock their "
+        "Instagram shows most posts, and {X} some, only to people who are signed in. In File > Sign-ins, choose "
+        "the browser you're signed in with (Firefox works best: Chrome and Edge lock their "
         "sign-ins), or a cookies.txt file. They're never used for YouTube. Cards that couldn't load try again "
         "when you change it.",
     ]),
@@ -73,9 +95,9 @@ GUIDE = [
         "Save video info in the file: writes the title, the video's link, the original title, and the channel's "
         "name, @handle, link and ID into the file's tags. They are also in its comment, which most players show.",
         "Audio: for videos with dubbed tracks, the language to keep.",
-        "The Defaults panel on the right is used for new videos. YouTube, {X} and Instagram each have their own: choose "
-        "the site at its top (other sites use YouTube's). Apply to … videos in queue copies them onto that site's "
-        "cards.",
+        "The Defaults panel on the right is used for new videos. YouTube, {X}, Instagram, TikTok, Facebook, "
+        "SoundCloud and Spotify each have their own, and Other sites have one set together: choose at its top. "
+        "Apply to … videos in queue copies them onto those cards.",
     ]),
     ("Playlists", [
         "A playlist opens a window where you tick the videos you want. Filter by title, or show only available "

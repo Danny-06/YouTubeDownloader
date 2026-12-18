@@ -52,6 +52,27 @@ LINKS = [  # (link, classify_link, site_of)
     ("not a link at all", "other", ""),
     ("http://[::1", "other", ""),  # urlparse raises ValueError
     ("https://www.youtube.com:99999/watch?v=x", "video", "youtube"),
+    # the other listed sites (sites.py): video links, their lists, mirror domains yt-dlp knows
+    ("https://soundcloud.com/ethmusic/lostin-powers-she-so-heavy", "video", "soundcloud"),
+    ("https://soundcloud.com/ethmusic", "playlist", "soundcloud"),
+    ("https://soundcloud.com/ethmusic/sets/abc", "playlist", "soundcloud"),
+    ("https://www.tiktok.com/@someone/video/6984138651336838402", "video", "tiktok"),
+    ("https://www.tiktok.com/@someone", "playlist", "tiktok"),
+    ("https://www.twitch.tv/riotgames/videos", "playlist", "twitch"),
+    ("https://clips.twitch.tv/FaintLightGullWholeWheat", "video", "twitch"),
+    ("https://www.dailymotion.com/video/xc6ho96", "video", "dailymotion"),
+    ("https://www.nicovideo.jp/watch/sm8628149", "video", "niconico"),
+    ("https://www.pornhub.com/view_video.php?viewkey=6ab1560860b31", "video", "pornhub"),
+    ("https://xhamster19.com/videos/abc-123", "video", "xhamster"),
+    ("https://rule34video.com/video/4786781/a-cozy-christmas/", "video", "rule34video"),
+    ("https://peekvids.com/v/some-title/xKsemyRcB6M", "video", "peekvids"),
+    ("https://www.facebook.com/video.php?v=274175099429670", "other", "facebook"),
+    ("https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8", "video", "spotify"),
+    ("https://open.spotify.com/intl-de/album/2noRn2Aes5aoNVsU6iWThc?si=x", "playlist", "spotify"),
+    ("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", "playlist", "spotify"),
+    ("https://open.spotify.com/artist/4tZwfgrHOc3mvqYlEYSvVi", "playlist", "spotify"),
+    ("https://open.spotify.com/episode/abc", "other", "spotify"),
+    ("https://notpornhub.com.evil.example/view_video.php?viewkey=1", "other", ""),
     ("javascript:alert(1)", "other", ""),
     ("file:///C:/Windows/notepad.exe", "other", ""),
 ]
@@ -75,6 +96,35 @@ def links():
        "social_url reels")
     eq(E.social_url("https://www.instagram.com/someone/p/AbC/"), "https://www.instagram.com/p/AbC/",
        "social_url profile post")
+    eq(E.social_url("https://open.spotify.com/intl-de/track/4PTG3Z6ehGkBFwjybzWkR8?si=abc"),
+       "https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8", "social_url spotify")
+    eq(E.social_url("spotify:album:2noRn2Aes5aoNVsU6iWThc"), "https://open.spotify.com/album/2noRn2Aes5aoNVsU6iWThc",
+       "social_url spotify uri")
+    eq(len({E._read_key(u) for u in ("https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8",
+                                     "https://open.spotify.com/intl-fr/track/4PTG3Z6ehGkBFwjybzWkR8?si=1",
+                                     "spotify:track:4PTG3Z6ehGkBFwjybzWkR8")}), 1, "spotify read keys")
+    # what each site has
+    eq(E.site_modes("soundcloud"), ["Audio only"], "soundcloud modes")
+    eq(E.CHAPTERS_ONLY in E.site_modes("tiktok"), False, "tiktok has no chapters")
+    eq(E.CHAPTERS_ONLY in E.site_modes(""), True, "other sites may have chapters")
+    eq(E.fit_mode("soundcloud", "Video + audio"), "Audio only", "fit_mode soundcloud")
+    eq(E.fit_mode("x", E.CHAPTERS_ONLY), "Video + audio", "fit_mode x")
+    eq(E.defaults_key("pornhub"), "other", "pornhub uses Other sites' defaults")
+    eq(E.defaults_key("tiktok"), "tiktok", "tiktok has its own defaults")
+    eq(bool(E.login_options("https://www.youtube.com/watch?v=x")), False, "youtube never gets sign-ins")
+    eq(E.spankbang_title({"id": "a5nfp", "title": "a5nfp"}, "https://spankbang.com/a5nfp/video/teasing+you"),
+       "Teasing you", "spankbang title from the link")
+    eq(E.spankbang_title({"id": "a5nfp", "title": "Real title"}, "https://spankbang.com/a5nfp/video/x"),
+       "Real title", "spankbang keeps a real title")
+    from ytdown import sites as S
+    for s in S.SITES:
+        need(S.site_of(f"https://www.{s.hosts[0]}/") == s.key, f"site_of host {s.hosts[0]}")
+    eq(S.error_site("ERROR: [RedTube] 123: HTTP Error 404"), "redtube", "error_site")
+    eq(E._error_site("ERROR: [youtube] abc: Sign in"), "", "_error_site leaves YouTube")
+    eq(E.clean_error("ERROR: [Iwara] abc: Video may need login"),
+       f"Iwara only shows this when signed in (or it's gone). {E.login_hint()}", "iwara login error")
+    eq(E.block_reason("ERROR: [spankbang] x: HTTP Error 429: Too Many Requests"), "SpankBang is limiting requests "
+       "for now", "block_reason other site")
     eq(E.split_part("https://x.com/u/status/1#video-3"), ("https://x.com/u/status/1", 3), "split_part")
     eq(E.split_part("https://x.com/u/status/1"), ("https://x.com/u/status/1", None), "split_part none")
     eq(E.split_part(None), (None, None), "split_part None")
@@ -337,6 +387,40 @@ def settings():
     eq(s.subs_prefs, ["en"], "Settings.copy shares lists")
 
 
+def spotify():
+    """Which YouTube search result is a Spotify track (no network: made-up results)."""
+    from ytdown import spotify as S
+    t = {"title": "Get Lucky (Radio Edit) [feat. Pharrell Williams]", "artists": ["Daft Punk", "Pharrell Williams"],
+         "duration": 248, "album": "Get Lucky"}
+
+    def r(i, title, channel, d):
+        return {"id": i, "title": title, "channel": channel, "duration": d}
+    results = [r("cover", "Get Lucky - Daft Punk (Piano Cover)", "PianoGuy", 248),
+               r("live", "Daft Punk - Get Lucky (Live at the Grammys)", "Daft Punk", 250),
+               r("long", "Daft Punk - Get Lucky (Full Album Version)", "Daft Punk", 369),
+               r("other", "Get Lucky", "Someone Else", 248),
+               r("sped", "daft punk get lucky sped up", "nightcorez", 200),
+               r("ok", "Daft Punk - Get Lucky (Official Audio) ft. Pharrell Williams", "Daft Punk", 249),
+               r("topic", "Get Lucky (Radio Edit)", "Daft Punk - Topic", 248)]
+    eq([e["id"] for e in S.candidates(t, results)], ["topic", "ok"], "spotify candidates")
+    eq(S.pick(t, results[:5]), None, "spotify: no right upload")
+    live = dict(t, title="Get Lucky - Live")  # a live track takes the live upload
+    eq(S.pick(live, results)["id"], "live", "spotify live track")
+    jp = {"title": "夜に駆ける", "artists": ["YOASOBI"], "duration": 261}
+    eq(S.pick(jp, [r("a", "YOASOBI「夜に駆ける」 Official Music Video", "Ayase / YOASOBI", 274)])["id"], "a",
+       "spotify japanese title")
+    eq(S.normalize("Beyoncé – Halo (feat. X) [Official]"), "beyonce halo", "normalize")
+    eq(S.parse("https://open.spotify.com/intl-pt-BR/track/4PTG3Z6ehGkBFwjybzWkR8"), ("track", "4PTG3Z6ehGkBFwjybzWkR8"),
+       "spotify parse intl")
+    eq(S.parse("https://example.com/track/abc"), (None, None), "spotify parse other site")
+    raw = S.merge({"title": "x", "channel": "Ch", "webpage_url": "https://www.youtube.com/watch?v=a"},
+                  {"title": "Song", "artists": ["A", "B"], "album": "Alb", "date": "20200102", "number": 3,
+                   "cover": "https://i.scdn.co/c"}, "https://open.spotify.com/track/t")
+    eq((raw["title"], raw["track"], raw["artist"], raw["album"], raw["track_number"], raw["upload_date"],
+        raw["channel"], raw["thumbnail"]), ("A, B - Song", "Song", "A, B", "Alb", 3, "20200102", "Ch",
+                                            "https://i.scdn.co/c"), "spotify merge")
+
+
 def main():
     workdir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.environ.get("TEMP", "."), "ytd_units")
     r = C.Results(workdir, "units")
@@ -348,6 +432,7 @@ def main():
     r.case("subtitles", subtitles)
     r.case("errors", errors)
     r.case("settings", settings)
+    r.case("spotify", spotify)
     r.finish()
 
 

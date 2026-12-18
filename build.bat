@@ -8,7 +8,8 @@ cd /d "%~dp0"
 if not exist .venv\Scripts\python.exe (
     python -m venv .venv || goto :fail
 )
-.venv\Scripts\python.exe -m pip install --upgrade "yt-dlp[default]" imageio-ffmpeg pyinstaller customtkinter pillow || goto :fail
+rem curl-cffi: browser impersonation, which Dailymotion and some other sites need (yt-dlp pins the versions it takes)
+.venv\Scripts\python.exe -m pip install --upgrade "yt-dlp[default,curl-cffi]" imageio-ffmpeg pyinstaller customtkinter pillow || goto :fail
 
 if not exist build mkdir build
 rem the exe must contain every module yt-dlp uses, but not yt-dlp itself

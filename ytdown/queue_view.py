@@ -120,10 +120,8 @@ def controls_for(it):
     audio = s.mode == "Audio only"
     if info is not None and info.gif:
         modes = ["Video only"]  # an X GIF has no sound
-    elif E.site_of(it.url) in E.SOCIAL:
-        modes = [m for m in E.MODES if m != E.CHAPTERS_ONLY]
-    else:
-        modes = E.MODES
+    else:  # (posts: no Chapters only; SoundCloud: Audio only)
+        modes = E.site_modes(E.site_of(it.url))
     out = [("mode", 124, modes, s.mode, ok, "")]
     if s.mode == E.CHAPTERS_ONLY:
         out.append(("chformat", 210, E.CHAPTER_FORMATS, s.chapters_format, ok, ""))
@@ -615,7 +613,7 @@ class VirtualQueue(tk.Frame):
         # (state, action, icon, narrowest width): chapters next to Cut, subtitles left of it; coloured when on
         toggles = [(state, action, ic, least) for state, action, ic, least in (
             (chapters_toggle(it), "chapters", "list", 122), (subtitles_toggle(it, editable), "subs", "subtitles", 96))
-            if state is not None and E.site_of(it.url) not in E.SOCIAL]  # (posts have neither)
+            if state is not None and E.site_extras(E.site_of(it.url))]  # (posts have neither)
         widths = [max(p(least), self.f_text.measure(state[0]) + p(15 + 6 + 24)) for state, _, _, least in toggles]
         compact = right - left - cut_w - sum(widths) - p(6) * len(toggles) - p(70) < p(NAME_MIN)
         cx = self._button(right, fy, cut_w, fh, cut_label, it, "cut", "accent" if it.cut else "secondary",

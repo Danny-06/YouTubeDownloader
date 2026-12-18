@@ -19,7 +19,7 @@ from yt_dlp.postprocessor.common import PostProcessor
 from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
 from yt_dlp.utils import DownloadCancelled, PostProcessingError
 
-from . import selfrepair
+from . import extractors, selfrepair, sites, spotify
 
 # ---- choices shown in the UI -------------------------------------------------
 CHAPTERS_ONLY = "Chapters only"  # no download: only the video's chapter list, as a text file
@@ -129,6 +129,12 @@ def base_options():
     return opts
 
 
+def new_ydl(opts):
+    """A YoutubeDL, with the app's own extractors in place of yt-dlp's broken ones (extractors.py). Every YoutubeDL
+    the app makes comes from here."""
+    return extractors.install(yt_dlp.YoutubeDL(opts))
+
+
 def clean_error(err):
     """Turn yt-dlp's 'ERROR: [youtube] abc: Video unavailable. ...' into something readable."""
     msg = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", str(err))  # (yt-dlp colours its errors when it thinks it's in a terminal)
@@ -154,16 +160,23 @@ def site_name(site):
 
 def signins_menu():
     """Where the sign-ins are set, as the menu names it."""
-    return f"File > Sign-ins for {site_name('x')} and Instagram"
+    return "File > Sign-ins"
 
 
 def login_hint():
     return f"Sign in with {signins_menu()}."
 
 
+def login_site_names():
+    """'X, Instagram, TikTok, …, Iwara': the sites the sign-ins are used for (in the order of sites.SITES)."""
+    names = [site_name(s.key) for s in sites.SITES if s.login]
+    return ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else "".join(names)
+
+
 def _error_site(msg):
-    m = re.search(r"\[(twitter|instagram)[^\]]*\]", msg, re.I)
-    return site_name({"twitter": "x", "instagram": "instagram"}[m.group(1).lower()]) if m else ""
+    """The name of the site (not YouTube) an error from yt-dlp is about ('' when none or YouTube)."""
+    key = sites.error_site(msg)
+    return site_name(key) if key and key != "youtube" else ""
 
 
 def _social_error(msg):
@@ -183,6 +196,8 @@ def _social_error(msg):
     site = _error_site(msg)
     if not site:
         return ""
+    if sites.error_site(msg) not in SOCIAL:
+        return _site_error(msg, sites.get(sites.error_site(msg)), site)
     if re.search(r"no video could be found|no video formats found|There's no video in this|Video #\d+ is unavailable",
                  msg, re.I):
         return "This post has no video."
@@ -203,14 +218,31 @@ def _social_error(msg):
     return ""
 
 
+def _site_error(msg, s, name):
+    """The other listed sites' errors in plain words ("" for anything else)."""
+    if re.search(r"IP address is blocked|not available in your (?:country|region)|geo.?restrict|"
+                 r"in your country", msg, re.I):
+        return f"{name} doesn't show this in your country (or on this network)."
+    if s.login and re.search(r"log ?in|logged.in|sign.?in|authenticat|cookies|subscri|members|age.restricted|"
+                             r"need.{0,20}account|private video", msg, re.I):
+        signed_in = bool(logins.get("browser") or logins.get("file"))
+        return (f"{name} only shows this when signed in, and the sign-in didn't work: open the video in the browser "
+                f"to check you're signed in there." if signed_in else
+                f"{name} only shows this when signed in (or it's gone). {login_hint()}")
+    if re.search(r"HTTP Error 40[34]|HTTP Error 410|has been (?:removed|deleted)|was deleted|no longer available|"
+                 r"not available at the moment|video (?:not found|unavailable)|Not found\.", msg, re.I):
+        return f"This video isn't on {name} anymore (removed, made private, or the link is wrong)."
+    return ""
+
+
 def block_reason(err):
     """Why YouTube refuses this computer for now, in a few words; "" when the error is about the video itself
     (such as "Sign in to confirm your age")."""
     msg = str(err)
     site = _error_site(msg)
     if site:
-        if re.search(r"HTTP Error 429|too many requests", msg, re.I):  # ("rate-limit reached or login required":
-            # Instagram says that for posts that need a login too)
+        if re.search(r"HTTP Error 429|too many requests|limiting requests|rate.?limit exceeded", msg, re.I):
+            # ("rate-limit reached or login required": Instagram says that for posts that need a login too)
             return f"{site} is limiting requests for now"
         return ""
     if re.search(r"confirm\s+you\W?(?:re| are)\s+not\s+a\s+bot", msg, re.I):
@@ -266,6 +298,13 @@ def classify_link(url):
             return "video_in_playlist" if "list" in qs else "video"
         if u.path.startswith(("/@", "/channel/", "/c/", "/user/")):
             return "playlist"
+    if site_of(url) == "spotify":
+        kind = spotify.parse(url)[0]
+        return "video" if kind == "track" else "playlist" if kind else "other"
+    if site_of(url):  # another listed site: yt-dlp's extractor says whether it's a list (a channel, a set, a model…)
+        ie = sites.extractor_of(url)
+        kind = getattr(ie, "_RETURN_TYPE", None) if ie else None
+        return "playlist" if kind == "playlist" else "video" if kind == "video" else "other"
     return "other"
 
 
@@ -295,38 +334,69 @@ def video_url(url):
 
 
 # ---- sites -------------------------------------------------------------------
-SITE_NAMES = {"youtube": "YouTube", "x": "X", "instagram": "Instagram"}
+# (the list, with each site's names, badge and what it has: sites.py; share mirrors of X / Instagram posts are in it)
+SITE_NAMES = {s.key: s.name for s in sites.SITES}
 SOCIAL = ("x", "instagram")  # posts: one or more videos, no title; logins may be needed
-# share links of sites that show the post with a better preview in chats: the post itself is on X / Instagram
-_MIRRORS = {"x.com": ("vxtwitter.com", "fxtwitter.com", "fixupx.com", "fixvx.com", "twittpr.com", "mobile.twitter.com",
-                      "twitter.com", "mobile.x.com"),
-            "www.instagram.com": ("instagram.com", "ddinstagram.com", "kkinstagram.com", "m.instagram.com")}
-
-
-def _host(url):
-    try:
-        host = (urllib.parse.urlparse(url.strip()).hostname or "").lower()
-    except ValueError:
-        return ""
-    return host[4:] if host.startswith("www.") else host
 
 
 def site_of(url):
-    """'youtube', 'x', 'instagram', or '' for any other site (yt-dlp may still know it)."""
-    host = _host(url)
-    if host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com"):
-        return "youtube"
-    if host in ("x.com", "twitter.com") or host.endswith((".x.com", ".twitter.com")) or host in _MIRRORS["x.com"]:
-        return "x"
-    if host == "instagram.com" or host.endswith(".instagram.com") or host in _MIRRORS["www.instagram.com"]:
-        return "instagram"
-    return ""
+    """The site of a link: 'youtube', 'x', 'instagram', 'soundcloud', 'pornhub'… (sites.SITES), or '' for any other
+    site (yt-dlp may still know it)."""
+    if not isinstance(url, str):
+        return ""
+    return sites.site_of(split_part(url)[0])
+
+
+def site_info(url):
+    """The sites.Site of a link, None for other sites."""
+    return sites.get(site_of(url))
+
+
+DEFAULT_SITES = sites.OWN_DEFAULTS  # the sites with their own defaults ('other': every other site)
+
+
+def defaults_key(site):
+    """Whose defaults a site's videos start with: its own, or 'other' (the defaults of every other site)."""
+    return site if site in DEFAULT_SITES else sites.OTHER
+
+
+def defaults_name(key):
+    return "Other sites" if key == sites.OTHER else site_name(key)
+
+
+def site_extras(site):
+    """Whether a site's videos can have chapters and subtitles (sites not listed: maybe, so yes)."""
+    s = sites.get(site)
+    return s.extras if s else True
+
+
+def site_modes(site):
+    """The modes a site's cards offer (SoundCloud: Audio only; posts: no Chapters only)."""
+    s = sites.get(site)
+    if s and s.modes:
+        return [m for m in MODES if m in s.modes]
+    return list(MODES) if site_extras(site) else [m for m in MODES if m != CHAPTERS_ONLY]
+
+
+def fit_mode(site, mode):
+    """A mode the site has (from defaults copied from another site's)."""
+    modes = site_modes(site)
+    if mode in modes:
+        return mode
+    return "Video + audio" if "Video + audio" in modes else modes[0]
+
+
+def site_qualities(site):
+    s = sites.get(site)
+    return s.steps if s else sites.VIDEO_STEPS
 
 
 def social_url(url):
     """An X or Instagram post's own link: mirrors and mobile hosts to the site itself, without tracking parts
     (?s=20&t=…, ?igsh=…), so the same post pasted twice is the same link."""
     site = site_of(url)
+    if site == "spotify":  # (open.spotify.com/intl-de/track/…?si=…, spotify:track:… -> open.spotify.com/track/…)
+        return spotify.canonical(url)
     if site not in SOCIAL:
         return url
     u = urllib.parse.urlparse(url.strip())
@@ -377,14 +447,16 @@ class MultiVideo(Exception):
         self.urls, self.infos = urls, infos
 
 
-# Signing in, for X and Instagram only (YouTube is never sent the logins): the browser's own (yt-dlp reads its
-# cookies), or a cookies.txt file. Set by the app from its settings.
+# Signing in, for the sites that show some videos only to signed-in people (sites.Site.login: X, Instagram, TikTok,
+# Facebook, Twitch, Niconico, Iwara; YouTube is never sent the logins): the browser's own (yt-dlp reads its cookies),
+# or a cookies.txt file. Set by the app from its settings.
 BROWSERS = ["Firefox", "Chrome", "Edge", "Brave", "Opera", "Vivaldi", "Chromium"]
 logins = {"browser": "", "file": ""}
 
 
 def login_options(url):
-    if site_of(url) not in SOCIAL:
+    s = site_info(url)
+    if s is None or not s.login:
         return {}
     if logins.get("file"):
         if not os.path.isfile(logins["file"]):  # (yt-dlp would go on without it, and say a login is needed)
@@ -423,10 +495,14 @@ class Entry:
     channel: str = ""
     duration: float = 0
     unavailable: str = ""  # "" when fine, else Private / Deleted / Unavailable / Members only…
+    thumb: str = ""  # the site's thumbnail (other sites than YouTube, when the list has one)
+    youtube: bool = True  # a YouTube video (its thumbnail is known from its id)
 
     @property
     def thumb_url(self):
-        return f"https://i.ytimg.com/vi/{self.video_id}/mqdefault.jpg" if self.video_id else None
+        if self.thumb:
+            return self.thumb
+        return f"https://i.ytimg.com/vi/{self.video_id}/mqdefault.jpg" if self.video_id and self.youtube else None
 
 
 @dataclass
@@ -465,9 +541,8 @@ COMMON_HEIGHTS = (2160, 1440, 1080, 720, 480, 360)  # offered until the video is
 
 def light_info(entry):
     """What's needed to queue a playlist video without asking YouTube about it."""
-    vid = entry.video_id
-    return VideoInfo(vid, entry.url, entry.title, entry.channel, entry.duration, list(COMMON_HEIGHTS),
-                     [(None, "Default")], f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg" if vid else None, full=False)
+    return VideoInfo(entry.video_id, entry.url, entry.title, entry.channel, entry.duration, list(COMMON_HEIGHTS),
+                     [(None, "Default")], entry.thumb_url, full=False)
 
 
 def _availability_label(entry):
@@ -483,26 +558,46 @@ def _availability_label(entry):
     }.get(avail, "")
 
 
+PLAYLIST_MAX = 2000  # entries read from a channel or a site's list (some sites' lists go on for tens of thousands)
+
+
 def fetch_playlist(url):
-    opts = dict(base_options(), extract_flat="in_playlist", skip_download=True, ignoreerrors=True)
-    with yt_dlp.YoutubeDL(opts) as ydl:
+    if site_of(url) == "spotify":
+        return _spotify_playlist(url)
+    opts = dict(base_options(), extract_flat="in_playlist", skip_download=True, ignoreerrors=True,
+                **login_options(url))
+    if site_of(url) != "youtube":
+        opts["playlistend"] = PLAYLIST_MAX
+    with new_ydl(opts) as ydl:
         info = ydl.extract_info(url, download=False)
     if not info:
         raise RuntimeError("Couldn't read this playlist.")
+    if info.get("_type", "video") == "video" and info.get("formats"):  # one video after all
+        e = {k: info.get(k) for k in ("id", "title", "channel", "uploader", "duration", "thumbnail")}
+        info = {"title": info.get("title"), "entries": [dict(e, url=info.get("webpage_url") or url)]}
     entries = []
     for i, e in enumerate(info.get("entries") or [], 1):
         if not e:  # yt-dlp gives None for entries it couldn't read at all
             entries.append(Entry(i, "", "", "Unreadable entry", unavailable="Unavailable"))
             continue
-        vid = e.get("id") or ""
+        vid = str(e.get("id") or "")
+        youtube = (e.get("ie_key") or e.get("extractor_key") or "Youtube").startswith("Youtube") and \
+            site_of(e.get("url") or "https://www.youtube.com/") == "youtube"
+        link = e.get("url") or e.get("webpage_url") or (f"https://www.youtube.com/watch?v={vid}" if vid and youtube
+                                                        else "")
+        if link and not re.match(r"https?://", link) and youtube:
+            link = f"https://www.youtube.com/watch?v={link}"
+        thumbs = [t.get("url") for t in e.get("thumbnails") or [] if isinstance(t, dict) and t.get("url")]
         entries.append(Entry(
             index=i,
             video_id=vid,
-            url=e.get("url") or (f"https://www.youtube.com/watch?v={vid}" if vid else ""),
+            url=link,
             title=e.get("title") or vid or "Untitled",
             channel=e.get("channel") or e.get("uploader") or "",
             duration=e.get("duration") or 0,
             unavailable=_availability_label(e),
+            thumb="" if youtube else (e.get("thumbnail") or (thumbs[-1] if thumbs else "")),
+            youtube=youtube,
         ))
     return Playlist(info.get("title") or "Playlist", info.get("channel") or info.get("uploader") or "", entries)
 
@@ -615,7 +710,7 @@ def _stream_encrypted(raw, url):
     """Whether the stream's media playlist says it's AES-128 encrypted (asked only after a failed download)."""
     urls = [f.get("url") for f in raw.get("formats") or [] if str(f.get("protocol", "")).startswith("m3u8")]
     try:
-        with yt_dlp.YoutubeDL(dict(base_options(), **_stream_ydl_options(url))) as ydl:
+        with new_ydl(dict(base_options(), **_stream_ydl_options(url))) as ydl:
             text = ydl.urlopen((urls or [raw.get("url") or url])[-1]).read(500_000).decode("utf-8", "replace")
         return "METHOD=AES-128" in text
     except Exception:
@@ -711,6 +806,10 @@ def _read_key(url):
         m = re.search(r"/status/(\d+)" if site == "x" else r"/(?:p|reels?|tv)/([\w-]+)", path)
         if m:
             return f"{site}:{m.group(1)}" + (f"#{part}" if part else "")
+    if site == "spotify":
+        kind, sid = spotify.parse(base)
+        if kind:
+            return f"spotify:{kind}:{sid}"
     try:
         u = urllib.parse.urlparse(url)
         host = (u.hostname or "").lower()
@@ -758,28 +857,15 @@ def read_raw(url, cancelled=None, ticket=None):
         return raw
     if ticket is None:
         ticket = read_ticket(url)
-    try:
-        with lane.cond:
-            while True:
-                if cancelled and cancelled():
-                    raise DownloadCancelled("Cancelled")
-                if lane.waiting and lane.waiting[0] is ticket:
-                    raw = cached_read(url)  # read by someone else meanwhile: no need to wait
-                    if raw is not None:
-                        return raw
-                    if lane.going < READ_AT_ONCE and time.monotonic() >= lane.next:
-                        lane.waiting.popleft()
-                        lane.going += 1
-                        lane.next = time.monotonic() + random.uniform(*READ_GAP)
-                        lane.cond.notify_all()
-                        break
-                lane.cond.wait(0.1)
-    finally:
-        _drop_ticket(lane, ticket)  # (gone already when it got its turn)
+    raw = _wait_turn(lane, ticket, cancelled, lambda: cached_read(url))
+    if raw is not None:
+        return raw
     try:
         try:
+            if site_of(url) == "spotify":
+                return _read_spotify(url, cancelled)
             return _read_now(url)
-        except (DownloadCancelled, MultiVideo):
+        except (DownloadCancelled, MultiVideo, IsPlaylist):
             raise
         except Exception as ex:
             better = is_stream_link(url) and stream_error(ex, url)
@@ -787,9 +873,119 @@ def read_raw(url, cancelled=None, ticket=None):
                 raise RuntimeError(better) from ex
             raise
     finally:
+        _end_turn(lane)
+
+
+def _wait_turn(lane, ticket, cancelled=None, cached=None):
+    """Wait for the ticket's turn in its lane, then hold one of the lane's places (give it back with _end_turn).
+    Returns what cached() gives instead, without a place, when another read brought it meanwhile."""
+    try:
         with lane.cond:
-            lane.going -= 1
-            lane.cond.notify_all()
+            while True:
+                if cancelled and cancelled():
+                    raise DownloadCancelled("Cancelled")
+                if lane.waiting and lane.waiting[0] is ticket:
+                    hit = cached() if cached else None  # read by someone else meanwhile: no need to wait
+                    if hit is not None:
+                        return hit
+                    if lane.going < READ_AT_ONCE and time.monotonic() >= lane.next:
+                        lane.waiting.popleft()
+                        lane.going += 1
+                        lane.next = time.monotonic() + random.uniform(*READ_GAP)
+                        lane.cond.notify_all()
+                        return None
+                lane.cond.wait(0.1)
+    finally:
+        _drop_ticket(lane, ticket)  # (gone already when it got its turn)
+
+
+def _end_turn(lane):
+    with lane.cond:
+        lane.going -= 1
+        lane.cond.notify_all()
+
+
+class IsPlaylist(Exception):
+    """A link read as one video turned out to be a list (a channel, an album, a set): the app opens the playlist
+    picker for it instead."""
+
+    def __init__(self, url):
+        super().__init__("This link is a playlist, not a single video.")
+        self.url = url
+
+
+# ---- Spotify ---------------------------------------------------------------------
+# Spotify's audio is DRM-protected: a Spotify track is downloaded from YouTube, the same recording found by a search
+# (spotify.py tells which result it is), with Spotify's title, artists, album, date and cover in the file.
+SPOTIFY_RESULTS = 6  # YouTube results looked at per search
+_spotify_picks = {}  # Spotify track id -> YouTube video id found for it (kept while the app runs)
+
+
+def _youtube_search(query, cancelled=None):
+    """YouTube's search results for a query (flat: titles, channels, lengths), in YouTube's lane."""
+    lane = _lane("https://www.youtube.com/")
+    _wait_turn(lane, read_ticket("https://www.youtube.com/"), cancelled)
+    try:
+        opts = dict(base_options(), skip_download=True, extract_flat="in_playlist", ignoreerrors=True)
+        with new_ydl(opts) as ydl:
+            info = ydl.extract_info(f"ytsearch{SPOTIFY_RESULTS}:{query}", download=False) or {}
+        return [e for e in info.get("entries") or [] if e]
+    finally:
+        _end_turn(lane)
+
+
+def _read_spotify(url, cancelled=None):
+    """A Spotify track: Spotify's details, the YouTube upload that is that recording (searched for, then read in
+    YouTube's lane), and the two merged (spotify.merge)."""
+    kind, tid = spotify.parse(url)
+    if kind != "track":
+        raise IsPlaylist(url)
+    t = spotify.track(tid)
+    who = ", ".join(t["artists"])
+    tried, last = set(), None
+    known = _spotify_picks.get(tid)
+    picks = [known] if known else []
+    for query in [None] + spotify.queries(t):
+        if query is not None:
+            if cancelled and cancelled():
+                raise DownloadCancelled("Cancelled")
+            entries = [e for e in _youtube_search(query, cancelled) if e.get("id") not in tried]
+            picks = [e["id"] for e in spotify.candidates(t, entries)]
+        for vid in picks[:3]:
+            if vid in tried:
+                continue
+            tried.add(vid)
+            try:
+                yt = read_raw(f"https://www.youtube.com/watch?v={vid}", cancelled)
+            except DownloadCancelled:
+                raise
+            except Exception as ex:  # (unplayable here: members only, removed, not in this country…)
+                if block_reason(ex):
+                    raise
+                last = ex
+                continue
+            _spotify_picks[tid] = vid
+            raw = spotify.merge(yt, t, spotify.track_url(tid))
+            _keep(url, raw)
+            return raw
+    if last is not None:
+        raise RuntimeError(f"The YouTube uploads of “{t['title']}” by {who or 'its artist'} can't be played here: "
+                           f"{clean_error(last)}")
+    raise RuntimeError(f"Couldn't find “{t['title']}”{' by ' + who if who else ''} on YouTube (no upload with its "
+                       "title, artist and length).")
+
+
+def _spotify_playlist(url):
+    c = spotify.collection(url)
+    entries = []
+    for i, t in enumerate(c["tracks"], 1):
+        who = ", ".join(t["artists"])
+        entries.append(Entry(index=i, video_id=t["id"], url=spotify.track_url(t["id"]),
+                             title=f"{who} - {t['title']}" if who and t["title"] else t["title"] or "Unknown track",
+                             channel=who, duration=t["duration"] or 0,
+                             unavailable="" if t.get("playable", True) else "Not available"))
+    title = c["title"] + (" (popular tracks)" if c["kind"] == "artist" else "")
+    return Playlist(title, c["owner"] if c["kind"] != "artist" else c["title"], entries)
 
 
 def _read_now(url):
@@ -801,7 +997,7 @@ def _read_now(url):
     opts.update(_stream_ydl_options(base))  # (a stream link's key and Referer)
     if part:
         opts.update(noplaylist=False, playlist_items=str(part))
-    with yt_dlp.YoutubeDL(opts) as ydl:
+    with new_ydl(opts) as ydl:
         try:
             info = ydl.extract_info(base, download=False)
         except Exception as ex:
@@ -809,7 +1005,7 @@ def _read_now(url):
                 raise
             # Instagram refusing the sign-in (for now, or expired) blocks even public posts: try without it
             try:
-                with yt_dlp.YoutubeDL({k: v for k, v in opts.items() if k not in signin}) as plain:
+                with new_ydl({k: v for k, v in opts.items() if k not in signin}) as plain:
                     info = plain.extract_info(base, download=False)
             except Exception:
                 raise ex  # (private: what's wrong is the sign-in, and the message says so)
@@ -817,7 +1013,7 @@ def _read_now(url):
         if info.get("_type") == "playlist":
             entries = [e for e in info.get("entries") or [] if e]
             if not social:
-                raise RuntimeError("This link is a playlist, not a single video.")
+                raise IsPlaylist(base)
             if part:
                 if not entries:
                     raise RuntimeError(f"The post has no video {part} anymore.")
@@ -841,12 +1037,36 @@ def _read_now(url):
     return raw
 
 
+def spankbang_title(raw, url):
+    """SpankBang's pages changed and yt-dlp reads its video id as the title (yt-dlp PR 16928, not merged): the
+    link has the name instead (spankbang.com/a5nfp/video/teasing+you)."""
+    title = (raw.get("title") or "").strip()
+    if title and title not in (raw.get("id"), raw.get("display_id")) and " " in title:
+        return title
+    for link in (url, raw.get("webpage_url") or ""):
+        m = re.search(r"/(?:video|play|embed)/([^/?#]+)", urllib.parse.urlparse(link).path)
+        if m:
+            name = urllib.parse.unquote_plus(m.group(1)).replace("-", " ").strip()
+            if name and name != raw.get("id"):
+                return name[:1].upper() + name[1:]
+    return title or raw.get("id") or "SpankBang video"
+
+
 def _tidy(raw, url, part, count):
     for k in ("automatic_captions", "heatmap"):  # big and not used (automatic captions: ~150 auto-translations)
         raw.pop(k, None)
     (raw.get("subtitles") or {}).pop("live_chat", None)  # a chat replay, not subtitles
     if is_stream_link(url):
         raw["title"] = stream_title(url, raw.get("title"))
+    if site_of(url) == "spankbang":
+        raw["title"] = spankbang_title(raw, url)
+    s = sites.get(site_of(url))
+    if s is not None and s.adult:  # (RedTube's HLS pieces answer 410 Gone without it; a browser always sends it)
+        page = raw.get("webpage_url") or url
+        for f in raw.get("formats") or []:
+            headers = f.setdefault("http_headers", {})
+            if not any(k.lower() == "referer" for k in headers):
+                headers["Referer"] = page
     if site_of(url) in SOCIAL:
         count = count or raw.get("n_entries") or raw.get("playlist_count")
         raw["title"] = social_title(raw, part, count if part else None)
@@ -896,7 +1116,8 @@ def video_info(info, url):
         video_id=vid,
         url=info.get("webpage_url") or url,
         title=info.get("title") or vid,
-        channel=info.get("channel") or info.get("uploader") or "",
+        channel=(info.get("artist") if info.get("spotify_url") else None) or info.get("channel")
+        or info.get("uploader") or "",
         duration=info.get("duration") or 0,
         heights=heights,
         audio_tracks=_audio_tracks(formats),
@@ -1621,6 +1842,7 @@ def source_tags(raw):
         m = re.search(r"youtube\.com/(@[^/?#]+)", raw.get("uploader_url") or "")
         handle = urllib.parse.unquote(m.group(1)) if m else None
     tags = {
+        "SPOTIFY_URL": raw.get("spotify_url"),  # (a Spotify track: the video is the YouTube upload found for it)
         "VIDEO_URL": raw.get("webpage_url"),
         "ORIGINAL_TITLE": raw.get("fulltitle") or raw.get("title"),
         "CHANNEL": raw.get("channel") or raw.get("uploader"),
@@ -1635,7 +1857,8 @@ def source_comment(tags):
     """The same as text: the comment is the one tag that every format has and most players show."""
     channel = " ".join(x for x in (tags.get("CHANNEL"), f"({tags['CHANNEL_HANDLE']})" if "CHANNEL_HANDLE" in tags
                                    else "") if x)
-    rows = (("Video", tags.get("VIDEO_URL")), ("Original title", tags.get("ORIGINAL_TITLE")), ("Channel", channel),
+    rows = (("Spotify", tags.get("SPOTIFY_URL")), ("Video", tags.get("VIDEO_URL")),
+            ("Original title", tags.get("ORIGINAL_TITLE")), ("Channel", channel),
             ("Channel link", tags.get("CHANNEL_URL")), ("Channel ID", tags.get("CHANNEL_ID")))
     return "\n".join(f"{label}: {value}" for label, value in rows if value)
 
@@ -2252,7 +2475,7 @@ def _make_ydl(s, tmp, progress_hook, pp_hook, cut, cut_progress, cancelled, conv
     if subs:
         opts.update({"writesubtitles": True, "writeautomaticsub": False, "subtitlesformat": "vtt/srt/best",
                      "subtitleslangs": [re.escape(c) for c in subs]})
-    ydl = yt_dlp.YoutubeDL(opts)
+    ydl = new_ydl(opts)
     if subs:  # after cutting and tags, before the thumbnail goes in
         _lenient_subtitles(ydl)
         ydl.add_post_processor(SubsPP(ydl, s))

@@ -9,7 +9,7 @@ import urllib.request
 from collections import OrderedDict
 
 import customtkinter as ctk
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from . import theme as T
 from .engine import resource_path
@@ -329,7 +329,7 @@ def site_badge(site, px, bird=False):
     None for other sites. Drawn simply (not the sites' logos), readable on any thumbnail. bird: X posts get
     Twitter's blue bird instead of the X."""
     if site not in ("youtube", "x", "instagram"):
-        return None
+        return _letter_badge(site, px)
     if site == "x" and bird:
         return _bird_badge(px)
     s = px * 4
@@ -367,6 +367,49 @@ def site_badge(site, px, bird=False):
         d.ellipse([(0.5 - r) * s, (0.5 - r) * s, (0.5 + r) * s, (0.5 + r) * s], outline=white, width=w)
         r = 0.04
         d.ellipse([(0.66 - r) * s, (0.34 - r) * s, (0.66 + r) * s, (0.34 + r) * s], fill=white)
+    return tile.resize((px, px), Image.LANCZOS)
+
+
+def _badge_fonts(text):
+    """Windows' fonts that have these letters, best first: Segoe UI Bold, Segoe UI Symbol for ♪ / ♫, Yu Gothic
+    (or MS Gothic) for Japanese."""
+    fonts = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+    if any(ord(c) > 0x3000 for c in text):
+        names = ("YuGothB.ttc", "meiryob.ttc", "msgothic.ttc")
+    elif any(ord(c) > 0x2000 for c in text):
+        names = ("seguisym.ttf", "segoeuib.ttf")
+    else:
+        names = ("segoeuib.ttf", "arialbd.ttf")
+    return [os.path.join(fonts, n) for n in names] + ["DejaVuSans-Bold.ttf"]
+
+
+def _letter_badge(site, px):
+    """The other listed sites (sites.py): a tile in the site's colour with its short mark (SC, ph, ♫…), drawn in the
+    UI font. None for sites not listed."""
+    from . import sites
+    info = sites.get(site)
+    if info is None or not info.mark:
+        return None
+    s = px * 4
+    tile = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(tile)
+    d.rounded_rectangle([0, 0, s - 1, s - 1], radius=int(s * 0.26), fill=info.color + (255,))
+    light = sum(info.color) > 560  # (white letters on a light tile would not show)
+    ink = (20, 20, 20, 255) if light else (255, 255, 255, 255)
+    text = info.mark
+    size = int(s * (0.62 if len(text) == 1 else 0.46 if len(text) == 2 else 0.36))
+    fnt = None
+    for path in _badge_fonts(text):
+        try:
+            fnt = ImageFont.truetype(path, size)
+            break
+        except Exception:
+            continue
+    if fnt is None:
+        fnt = ImageFont.load_default()
+    box = d.textbbox((0, 0), text, font=fnt)
+    w, h = box[2] - box[0], box[3] - box[1]
+    d.text(((s - w) / 2 - box[0], (s - h) / 2 - box[1]), text, font=fnt, fill=ink)
     return tile.resize((px, px), Image.LANCZOS)
 
 
