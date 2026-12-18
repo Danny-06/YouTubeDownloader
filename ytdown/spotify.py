@@ -286,14 +286,32 @@ def _fold(s):
     return "".join(str(unicodedata.decimal(c)) if c.isdecimal() and not c.isascii() else c for c in s).lower()
 
 
-def normalize(s):
-    """Lower case, no accents, no (…) / […] parts or feat. tail, letters and digits of any script only."""
+def normalize(s, brackets=False):
+    """Lower case, no accents, no (…) / […] parts or feat. tail, letters and digits of any script only.
+    brackets: keep what's in the brackets (uploads often put the song's name there: "[Artist] [Song] lyrics")."""
     s = _fold(s)
-    s = re.sub(r"\([^)]*\)|\[[^\]]*\]|【[^】]*】", " ", s)  # (「…」 often holds the song's name: kept)
-    s = re.sub(r"\s(?:feat\.?|ft\.?|featuring)\s.*$", "", s)
+    if not brackets:
+        s = re.sub(r"\([^)]*\)|\[[^\]]*\]|【[^】]*】", " ", s)  # (「…」 often holds the song's name: kept)
+        s = re.sub(r"\s(?:feat\.?|ft\.?|featuring)\s.*$", "", s)
     s = s.replace("'", "").replace("’", "")
     s = "".join(c if c.isspace() or unicodedata.category(c)[0] in "LNM" else " " for c in s)
     return re.sub(r"\s+", " ", s).strip()
+
+
+def _romaji(s):
+    """Japanese romanized both ways counts the same: long vowels written ou / oo / uu / oh or as one letter
+    (Jouken / Joken, Tookyoo / Tokyo), and the particle wo / o."""
+    s = re.sub(r"(?<=[a-z])(?:ou|oo|oh(?![aeiou]))", "o", s)
+    s = re.sub(r"(?<=[a-z])uu", "u", s)
+    return re.sub(r"\bwo\b", "o", s)
+
+
+def _holds(text, target):
+    """Whether a normalized title holds the normalized track title (words for short ones), romanized either way."""
+    for a, b in ((text, target), (_romaji(text), _romaji(target))):
+        if b in a if len(b) >= 4 else b in a.split():
+            return True
+    return False
 
 
 def _core(title):
@@ -333,6 +351,16 @@ def queries(t):
     return [first] + ([plain] if plain and plain.lower() != first.lower() else [])
 
 
+def official(t, e):
+    """Whether a result is the artist's own upload (their channel or a "Topic" one) within 3 s of the track: no need
+    to search further."""
+    d, duration = e.get("duration"), t.get("duration")
+    if not (d and duration and abs(d - duration) <= 3):
+        return False
+    channel = normalize(e.get("channel") or e.get("uploader") or "")
+    return "topic" in channel.split() or any(_channel_is(e, a) for a in _artist_tokens(t.get("artists")))
+
+
 def pick(t, entries):
     """The YouTube result (a flat search entry) that is this Spotify track, or None (see candidates)."""
     found = candidates(t, entries)
@@ -346,10 +374,16 @@ def candidates(t, entries):
     doesn't (cover, live, instrumental, sped up…), the artist is in its title or is its channel (artists only in
     non-Latin script are left out of that: YouTube usually writes them in Latin letters), and its length is within
     DURATION_SLACK of the track's. Of those, an upload within 3 s from the artist's channel or a "Topic" one is taken
-    first, then the closest length."""
+    first, then the closest length.
+
+    The title may be in the upload's brackets ("[Artist] [Song] lyrics"), romanized another way (Jouken / Joken), and
+    the artist written with spaces (Yanagi Nagi / yanaginagi). An upload from the artist's own channel within 2 s of
+    the track's length also counts when its title only shares a word with it (an official upload titled in the
+    original script: "Heroの条件" for "Hero no Joken")."""
     target = normalize(_core(t.get("title")))
     if not target:
-        return None
+        return []
+    words = [w for w in _romaji(target).split() if len(w) >= 3]
     own_cuts = _cut_words(f"{t.get('title', '')} {' '.join(t.get('artists') or [])} {t.get('album', '')}")
     title_cuts = _cut_words(t.get("title"))  # (a "- Live" track: the live upload first)
     artists = _artist_tokens(t.get("artists"))
@@ -360,18 +394,22 @@ def candidates(t, entries):
         if not e or not e.get("id"):
             continue
         yt = normalize(e.get("title"))
-        if not (target in yt if len(target) >= 4 else target in yt.split()):
-            continue
+        full = normalize(e.get("title"), brackets=True)
         cuts = _cut_words(e.get("title"))
         if cuts - own_cuts:
             continue
         lacks = bool(title_cuts - cuts)
         own_channel = any(_channel_is(e, a) for a in artists)
-        if latin and not (own_channel or any(a in yt for a in latin)):
-            continue
         d = e.get("duration")
         off = abs(d - duration) if d and duration else None
         if off is not None and off > DURATION_SLACK:
+            continue
+        if not (_holds(yt, target) or _holds(full, target)):
+            loose = own_channel and off is not None and off <= 2 and any(w in _romaji(full) for w in words)
+            if not loose:
+                continue
+        squeezed = full.replace(" ", "")
+        if latin and not (own_channel or any(a in full or a.replace(" ", "") in squeezed for a in latin)):
             continue
         topic = "topic" in normalize(e.get("channel") or e.get("uploader") or "").split()
         close = off is not None and off <= 3

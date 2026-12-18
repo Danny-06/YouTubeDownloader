@@ -836,6 +836,8 @@ def forget_read(url):
         hit = _reads.get(_read_key(url))
         for k in [k for k, v in _reads.items() if hit and v[1] is hit[1]]:
             del _reads[k]
+    if hit and hit[1].get("spotify_url") and hit[1].get("webpage_url"):  # (and the YouTube read it was made from)
+        forget_read(hit[1]["webpage_url"])
 
 
 signin_refused = set()  # sites that refused the chosen sign-in while the post itself was public
@@ -942,15 +944,20 @@ def _read_spotify(url, cancelled=None):
         raise IsPlaylist(url)
     t = spotify.track(tid)
     who = ", ".join(t["artists"])
-    tried, last = set(), None
+    tried, last, seen = set(), None, {}
     known = _spotify_picks.get(tid)
     picks = [known] if known else []
-    for query in [None] + spotify.queries(t):
+    searches = spotify.queries(t)
+    for n, query in enumerate([None] + searches):
         if query is not None:
             if cancelled and cancelled():
                 raise DownloadCancelled("Cancelled")
-            entries = [e for e in _youtube_search(query, cancelled) if e.get("id") not in tried]
-            picks = [e["id"] for e in spotify.candidates(t, entries)]
+            for e in _youtube_search(query, cancelled):
+                seen.setdefault(e.get("id"), e)
+            found = spotify.candidates(t, [e for k, e in seen.items() if k not in tried])
+            if found and not spotify.official(t, found[0]) and n < len(searches):
+                continue  # (only other people's uploads so far: the next search may find the artist's own)
+            picks = [e["id"] for e in found]
         for vid in picks[:3]:
             if vid in tried:
                 continue
@@ -2370,9 +2377,11 @@ def fetch(url, s, outdir, key, progress_hook=None, pp_hook=None, cut=None, cance
             raise
         except Exception as ex:
             forget_read(url)  # a retry asks again
-            if not old or block_reason(ex) or not re.search(r"HTTP Error 4\d\d", str(ex)):
+            # old stream links, or YouTube refusing a read's links now and then (403): read once more and retry
+            if block_reason(ex) or not re.search(r"HTTP Error 4\d\d", str(ex)) or not (
+                    old or "HTTP Error 403" in str(ex)):
                 raise
-            raw = read_raw(url, cancelled)  # its stream links were too old
+            raw = read_raw(url, cancelled)
             info = _download_streams(raw, *args)
     except DownloadCancelled:
         raise

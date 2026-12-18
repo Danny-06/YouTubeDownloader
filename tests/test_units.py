@@ -409,6 +409,17 @@ def spotify():
     jp = {"title": "夜に駆ける", "artists": ["YOASOBI"], "duration": 261}
     eq(S.pick(jp, [r("a", "YOASOBI「夜に駆ける」 Official Music Video", "Ayase / YOASOBI", 274)])["id"], "a",
        "spotify japanese title")
+    # romanized another way, title in brackets, artist with a space, official upload in Japanese script
+    hero = {"title": "Hero no Joken", "artists": ["yanaginagi", "Jun Maeda"], "duration": 303.7}
+    found = S.candidates(hero, [
+        r("lyr", "[Flaming June] Maeda Jun x yanagi nagi [Hero no Jouken] - romaji lyrics - English translation",
+          "Clovered Cinnamon", 305),
+        r("ks", "Killer Song", "yanaginagi official", 276),
+        r("jp", "Heroの条件", "yanaginagi official", 304),
+        r("other", "[Flaming June] Maeda Jun x Yanagi Nagi [Muteki no Soldier] -romaji lyrics-", "Clovered Cinnamon",
+          324)])
+    eq([e["id"] for e in found], ["jp", "lyr"], "spotify romaji / brackets / original script")
+    eq(S.pick(hero, [r("x", "Heroの条件", "someone else", 304)]), None, "loose match needs the artist's channel")
     eq(S.normalize("Beyoncé – Halo (feat. X) [Official]"), "beyonce halo", "normalize")
     eq(S.parse("https://open.spotify.com/intl-pt-BR/track/4PTG3Z6ehGkBFwjybzWkR8"), ("track", "4PTG3Z6ehGkBFwjybzWkR8"),
        "spotify parse intl")
