@@ -24,6 +24,7 @@ _BROWSER = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML
             "Safari/537.36")
 _CRAWLER = "facebookexternalhit/1.1"  # (the track page has og:description only for link-preview crawlers)
 DURATION_SLACK = 30  # seconds: the same title further off is another cut (live, extended, remix)
+CATALOG_SLACK = 10  # seconds: a YouTube Music song by the artist this close is the track (single vs album cut)
 
 
 class SpotifyError(RuntimeError):
@@ -309,7 +310,7 @@ def _romaji(s):
 def _holds(text, target):
     """Whether a normalized title holds the normalized track title (words for short ones), romanized either way."""
     for a, b in ((text, target), (_romaji(text), _romaji(target))):
-        if b in a if len(b) >= 4 else b in a.split():
+        if b in a if len(b) >= 4 else f" {b} " in f" {a} ":  # (short ones as whole words: "2.0" is "2 0")
             return True
     return False
 
@@ -351,14 +352,37 @@ def queries(t):
     return [first] + ([plain] if plain and plain.lower() != first.lower() else [])
 
 
+def music_query(t):
+    """The YouTube Music search: artists first, as the catalog is searched best."""
+    return f"{' '.join(t.get('artists') or [])} {_core(t['title'])}".strip()
+
+
+def _by_artist(e, artists):
+    """Whether a result is by one of the track's artists: a YouTube Music song by its credited artists, else the
+    upload's channel (the artist's own, VEVO, Official)."""
+    if e.get("artists"):
+        credited = [normalize(a) for a in e["artists"]]
+        return any(a == c or a.replace(" ", "") == c.replace(" ", "") for a in artists for c in credited)
+    return any(_channel_is(e, a) for a in artists)
+
+
+def _same_album(a, b):
+    a, b = normalize(a), normalize(b)
+    return bool(a and b) and (a == b or a in b or b in a)
+
+
 def official(t, e):
-    """Whether a result is the artist's own upload (their channel or a "Topic" one) within 3 s of the track: no need
-    to search further."""
+    """Whether a result is the artist's own upload: a YouTube Music song by the track's artist within
+    CATALOG_SLACK, or their channel or a "Topic" one within 3 s. No need to search further then."""
     d, duration = e.get("duration"), t.get("duration")
-    if not (d and duration and abs(d - duration) <= 3):
+    if not (d and duration):
+        return False
+    if e.get("catalog") and abs(d - duration) <= CATALOG_SLACK:
+        return _by_artist(e, _artist_tokens(t.get("artists")))
+    if abs(d - duration) > 3:
         return False
     channel = normalize(e.get("channel") or e.get("uploader") or "")
-    return "topic" in channel.split() or any(_channel_is(e, a) for a in _artist_tokens(t.get("artists")))
+    return "topic" in channel.split() or _by_artist(e, _artist_tokens(t.get("artists")))
 
 
 def pick(t, entries):
@@ -379,7 +403,11 @@ def candidates(t, entries):
     The title may be in the upload's brackets ("[Artist] [Song] lyrics"), romanized another way (Jouken / Joken), and
     the artist written with spaces (Yanagi Nagi / yanaginagi). An upload from the artist's own channel within 2 s of
     the track's length also counts when its title only shares a word with it (an official upload titled in the
-    original script: "Heroの条件" for "Hero no Joken")."""
+    original script: "Heroの条件" for "Hero no Joken").
+
+    YouTube Music song results (catalog: their credited artists and album known) count as the artist's own upload
+    when an artist matches; one on another album than the track's ranks after one on the same album (idea from
+    Downtify, github.com/henriquesebastiao/downtify: own code, it's AGPL)."""
     target = normalize(_core(t.get("title")))
     if not target:
         return []
@@ -395,11 +423,11 @@ def candidates(t, entries):
             continue
         yt = normalize(e.get("title"))
         full = normalize(e.get("title"), brackets=True)
-        cuts = _cut_words(e.get("title"))
+        cuts = _cut_words(f"{e.get('title') or ''} {e.get('album') or ''}")  # (a song on a "… (Live)" album)
         if cuts - own_cuts:
             continue
         lacks = bool(title_cuts - cuts)
-        own_channel = any(_channel_is(e, a) for a in artists)
+        own_channel = _by_artist(e, artists)
         d = e.get("duration")
         off = abs(d - duration) if d and duration else None
         if off is not None and off > DURATION_SLACK:
@@ -413,7 +441,12 @@ def candidates(t, entries):
             continue
         topic = "topic" in normalize(e.get("channel") or e.get("uploader") or "").split()
         close = off is not None and off <= 3
-        pool.append(((lacks, not (close and (own_channel or topic)), off if off is not None else 99, rank), e))
+        # the label's own song by the artist: the single of an album track is often a few seconds longer
+        trusted = close and (own_channel or topic) or bool(e.get("catalog") and own_channel and off is not None
+                                                            and off <= CATALOG_SLACK)
+        # the album tells the studio recording from a live or compilation take of the same length
+        other_album = bool(e.get("album") and t.get("album") and not _same_album(e["album"], t["album"]))
+        pool.append(((lacks, not trusted, other_album, off if off is not None else 99, rank), e))
     return [e for _, e in sorted(pool, key=lambda x: x[0])]
 
 

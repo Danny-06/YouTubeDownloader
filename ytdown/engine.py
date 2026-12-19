@@ -4,6 +4,7 @@ No GUI code here, so it can be tested on its own (see --selftest in ytdl_app.py)
 """
 
 import copy
+import json
 import os
 import random
 import re
@@ -936,6 +937,67 @@ def _youtube_search(query, cancelled=None):
         _end_turn(lane)
 
 
+YTM_SEARCH = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
+YTM_SONGS = "EgWKAQIIAWoKEAoQAxAEEAkQBQ=="  # (the songs section, as yt-dlp's YoutubeMusicSearchURL asks for it)
+YTM_CLIENT = {"clientName": "WEB_REMIX", "clientVersion": "1.20260707.12.00", "hl": "en"}
+
+
+def _ytmusic_search(query, cancelled=None):
+    """YouTube Music's song results for a query, in YouTube's lane: [{id, title, artists, channel, album,
+    duration, catalog: True}]. These are the labels' own uploads (what the artist's "Topic" channel has), with the
+    album they're on. [] when the search can't be read (YouTube Music changed): the YouTube search still runs."""
+    from yt_dlp.networking import Request
+    lane = _lane("https://www.youtube.com/")
+    _wait_turn(lane, read_ticket("https://www.youtube.com/"), cancelled)
+    try:
+        body = json.dumps({"context": {"client": YTM_CLIENT}, "query": query, "params": YTM_SONGS}).encode()
+        with new_ydl(base_options()) as ydl:
+            data = json.loads(ydl.urlopen(Request(YTM_SEARCH, data=body, headers={
+                "Content-Type": "application/json", "Origin": "https://music.youtube.com"})).read())
+    except Exception:
+        return []
+    finally:
+        _end_turn(lane)
+    return [r for r in map(_ytmusic_row, _music_rows(data)) if r][:SPOTIFY_RESULTS]
+
+
+def _music_rows(d):
+    if isinstance(d, dict):
+        if "musicResponsiveListItemRenderer" in d:
+            yield d["musicResponsiveListItemRenderer"]
+        for v in d.values():
+            yield from _music_rows(v)
+    elif isinstance(d, list):
+        for v in d:
+            yield from _music_rows(v)
+
+
+def _ytmusic_row(r):
+    """One song row: the title column, then "Artist & Artist • Album • 3:24" (each name a link to its page)."""
+    try:
+        cols = [c["musicResponsiveListItemFlexColumnRenderer"]["text"].get("runs") or []
+                for c in r.get("flexColumns") or []]
+        vid = (r.get("playlistItemData") or {}).get("videoId")
+        if not vid or not cols:
+            return None
+        artists, album, duration = [], "", None
+        for run in cols[1] if len(cols) > 1 else []:
+            text = run.get("text") or ""
+            page = (((run.get("navigationEndpoint") or {}).get("browseEndpoint") or {})
+                    .get("browseEndpointContextSupportedConfigs") or {}).get(
+                "browseEndpointContextMusicConfig", {}).get("pageType", "")
+            if page.endswith("_ARTIST") or page.endswith("_USER_CHANNEL"):
+                artists.append(text)
+            elif page.endswith("_ALBUM"):
+                album = text
+            elif re.fullmatch(r"\d+(?::\d\d){1,2}", text.strip()):
+                duration = parse_time(text.strip())
+        return {"id": vid, "title": "".join(x.get("text") or "" for x in cols[0]), "artists": artists,
+                "channel": " & ".join(artists), "album": album, "duration": duration, "catalog": True}
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
 def _read_spotify(url, cancelled=None):
     """A Spotify track: Spotify's details, the YouTube upload that is that recording (searched for, then read in
     YouTube's lane), and the two merged (spotify.merge)."""
@@ -947,12 +1009,15 @@ def _read_spotify(url, cancelled=None):
     tried, last, seen = set(), None, {}
     known = _spotify_picks.get(tid)
     picks = [known] if known else []
-    searches = spotify.queries(t)
-    for n, query in enumerate([None] + searches):
-        if query is not None:
+    # YouTube Music first: its song results are the labels' own uploads, with artists, album and length to check;
+    # then YouTube's search (other people's uploads too) when it has nothing that is the track
+    searches = [(_ytmusic_search, spotify.music_query(t))] + [(_youtube_search, q) for q in spotify.queries(t)]
+    for n, step in enumerate([None] + searches):
+        if step is not None:
             if cancelled and cancelled():
                 raise DownloadCancelled("Cancelled")
-            for e in _youtube_search(query, cancelled):
+            search, query = step
+            for e in search(query, cancelled):
                 seen.setdefault(e.get("id"), e)
             found = spotify.candidates(t, [e for k, e in seen.items() if k not in tried])
             if found and not spotify.official(t, found[0]) and n < len(searches):

@@ -420,6 +420,41 @@ def spotify():
           324)])
     eq([e["id"] for e in found], ["jp", "lyr"], "spotify romaji / brackets / original script")
     eq(S.pick(hero, [r("x", "Heroの条件", "someone else", 304)]), None, "loose match needs the artist's channel")
+    # YouTube Music song results: credited artists and album decide, not the uploader's name
+    ashe = {"title": "Stop The Wedding!", "artists": ["Ashe"], "duration": 198.8, "album": "Stop The Wedding!"}
+
+    def m(i, title, artists, album, d):
+        return {"id": i, "title": title, "artists": artists, "channel": " & ".join(artists), "album": album,
+                "duration": d, "catalog": True}
+    ytm = [m("fr", "Stop The Wedding! (French Version)", ["Chloe Elodie"], "Stop The Wedding!", 220),
+           m("other", "Stop The Wedding!", ["Mack Roy"], "Stop The Wedding!", 193),
+           m("albumcut", "Stop The Wedding!", ["Ashe"], "The Girl Of Your Dreams", 199),
+           m("single", "Stop The Wedding!", ["Ashe"], "Stop The Wedding!", 200),
+           m("live", "Stop The Wedding!", ["Ashe"], "Live at the Greek", 199)]
+    eq([e["id"] for e in S.candidates(ashe, ytm)], ["single", "albumcut"], "spotify youtube music ranking")
+    eq(S.official(ashe, ytm[3]), True, "youtube music song by the artist is official")
+    row = {"playlistItemData": {"videoId": "QNpdj3gzyq8"}, "flexColumns": [
+        {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Heroの条件 - Hero no Joken"}]}}},
+        {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
+            {"text": "yanaginagi", "navigationEndpoint": {"browseEndpoint": {"browseEndpointContextSupportedConfigs": {
+                "browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ARTIST"}}}}},
+            {"text": " • "},
+            {"text": "Owari no Hoshi no Love Song", "navigationEndpoint": {"browseEndpoint": {
+                "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {
+                    "pageType": "MUSIC_PAGE_TYPE_ALBUM"}}}}},
+            {"text": " • "}, {"text": "5:04"}]}}}]}
+    got = E._ytmusic_row(row)
+    eq((got["id"], got["artists"], got["album"], got["duration"]),
+       ("QNpdj3gzyq8", ["yanaginagi"], "Owari no Hoshi no Love Song", 304.0), "youtube music row")
+    eq(E._ytmusic_row({"flexColumns": "junk"}), None, "youtube music row junk")
+    yoru = {"title": "夜に駆ける", "artists": ["YOASOBI"], "duration": 258.8, "album": "THE BOOK"}
+    single = m("single", "夜に駆ける", ["YOASOBI"], "夜に駆ける", 262)
+    fan = {"id": "fan", "title": "【Vietsub】Yoru ni Kakeru「夜に駆ける」YOASOBI", "channel": "Ngô Bắp", "duration": 261}
+    eq([e["id"] for e in S.candidates(yoru, [fan, single])], ["single", "fan"], "catalog single before a fan upload")
+    eq(S.official(yoru, single), True, "catalog song within 10 s is official")
+    two = {"title": "2.0", "artists": ["BTS"], "duration": 194}
+    eq([e["id"] for e in S.candidates(two, [m("a", "2.0", ["BTS"], "ARIRANG", 194),
+                                            m("b", "20", ["BTS"], "ARIRANG", 194)])], ["a"], "short title in words")
     eq(S.normalize("Beyoncé – Halo (feat. X) [Official]"), "beyonce halo", "normalize")
     eq(S.parse("https://open.spotify.com/intl-pt-BR/track/4PTG3Z6ehGkBFwjybzWkR8"), ("track", "4PTG3Z6ehGkBFwjybzWkR8"),
        "spotify parse intl")
