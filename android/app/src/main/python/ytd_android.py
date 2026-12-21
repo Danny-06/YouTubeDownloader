@@ -158,20 +158,20 @@ def profile_read(url, say):
 
 
 def compare_js(url, say):
-    """The same read without QuickJS, then with it: qualities listed, how many formats, and the time."""
+    """The core's own read (QuickJS only if YouTube holds formats back), then one forced to use QuickJS: qualities
+    listed, how many formats, the time, and whether the first read looked for QuickJS at all."""
     from ytdown import engine as E
     say = getattr(say, "line", say)
-    # (QuickJS left out through the options, not by changing the process's environment: changing it broke
-    # address lookups for the rest of the run)
-    plain = E.base_options
+    plain, lookup = E.base_options, E.js_runtime
+    looked = []
 
-    def no_js():
-        opts = plain()
-        opts.pop("js_runtimes", None)
-        opts["js_runtimes"] = {}
-        return opts
-    for label, on in (("without QuickJS", False), ("with QuickJS", True)):
-        E.base_options = plain if on else no_js
+    def spy():
+        looked.append(1)
+        return lookup()
+    for label, forced in (("app's read", False), ("forced QuickJS", True)):
+        E.base_options = (lambda js=False: plain(True)) if forced else plain
+        E.js_runtime = spy
+        looked.clear()
         E.forget_read(url)  # (the core keeps reads for a while: each pass must really read)
         t = time.perf_counter()
         try:
@@ -180,25 +180,20 @@ def compare_js(url, say):
             fmts = raw.get("formats") or []
             video = [f for f in fmts if f.get("vcodec") not in (None, "none")]
             say(f"{label}: {time.perf_counter() - t:.1f} s, qualities {', '.join(map(str, info.heights)) or 'none'}; "
-                f"{len(fmts)} formats ({len(video)} with video)")
+                f"{len(fmts)} formats ({len(video)} with video)"
+                + ("" if forced else f"; QuickJS looked for {len(looked)} times"))
         except Exception as ex:
             say(f"{label}: FAILED after {time.perf_counter() - t:.1f} s: {type(ex).__name__}: {str(ex)[:200]}")
-    E.base_options = plain
+        finally:
+            E.base_options, E.js_runtime = plain, lookup
 
 
-def download_no_js(url, cache_dir, say):
-    """A 1080p download without QuickJS into the cache (deleted after): does YouTube slow it down?"""
+def download_to_cache(url, cache_dir, say):
+    """A 1080p download the app's own way into the cache (deleted after): its speed, read included."""
     from ytdown import engine as E
     say = getattr(say, "line", say)
-    plain = E.base_options
-
-    def no_js():
-        opts = plain()
-        opts["js_runtimes"] = {}
-        return opts
-    E.base_options = no_js
     E.forget_read(url)
-    out = os.path.join(cache_dir, "nojs")
+    out = os.path.join(cache_dir, "cachedl")
     speeds = []
 
     def hook(d):
@@ -207,15 +202,14 @@ def download_no_js(url, cache_dir, say):
     try:
         t = time.perf_counter()
         s = E.Settings(mode="Video + audio", quality="1080p", video_format="MP4 · H.264")
-        path = E.download(url, s, out, "nojs", key=f"nojs{int(time.time())}", progress_hook=hook)
+        path = E.download(url, s, out, "cachedl", key=f"cachedl{int(time.time())}", progress_hook=hook)
         took = time.perf_counter() - t
         avg = sum(speeds) / len(speeds) if speeds else 0
-        say(f"without QuickJS: {os.path.getsize(path) / 1e6:.1f} MB in {took:.1f} s (read included), "
+        say(f"download: {os.path.getsize(path) / 1e6:.1f} MB in {took:.1f} s (read included), "
             f"average {avg / 1e6:.1f} MB/s, top {max(speeds, default=0) / 1e6:.1f} MB/s; file: {probe(path)}")
     except Exception as ex:
-        say(f"without QuickJS: download FAILED: {type(ex).__name__}: {str(ex)[:200]}")
+        say(f"download FAILED: {type(ex).__name__}: {str(ex)[:200]}")
     finally:
-        E.base_options = plain
         shutil.rmtree(out, ignore_errors=True)
 
 

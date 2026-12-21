@@ -575,6 +575,68 @@ def review_fixes(workdir):
             need("abcdefghijk" in text, f"SourceTagsPP {ext}: no source link in the tags")
 
 
+def js_on_demand():
+    """YouTube is read without a JavaScript runtime, and again with one only when YouTube held formats back; deno
+    isn't even looked for otherwise (offline: the single read is a stand-in)."""
+    calls, found = [], []
+    real = E._read_once, E.js_runtime
+    plan = {}
+
+    def fake_read(url, js=False, logger=None):
+        calls.append((url, js, logger is not None))
+        step = plan["js" if js else "plain"]
+        if logger is not None:
+            logger.warnings.extend(step.get("warnings", []))
+        if "error" in step:
+            raise RuntimeError(step["error"])
+        return {"id": "js" if js else "plain", "webpage_url": url}
+
+    def fake_runtime():
+        found.append(1)
+        return plan.get("runtime")
+    E._read_once, E.js_runtime = fake_read, fake_runtime
+    yt = "https://www.youtube.com/watch?v=abcdefghijk"
+    always = "No supported JavaScript runtime could be found. Only deno is enabled by default; ... some formats may be missing."
+    try:
+        def run(what, **p):
+            calls.clear()
+            found.clear()
+            plan.clear()
+            plan.update(p)
+            try:
+                return E._read_now(p.get("url", yt))["id"]
+            except RuntimeError as ex:
+                return f"error: {ex}"
+
+        eq(run("plain", plain={"warnings": [always]}, runtime={"deno": {}}), "plain", "normal read")
+        eq((len(calls), found), (1, []), "normal read: one read, no runtime looked for")
+        eq(run("held", plain={"warnings": ["n challenge solving failed: Some (or all) formats may be missing."]},
+               js={}, runtime={"deno": {}}), "js", "held back: read again with the runtime")
+        eq([c[1] for c in calls], [False, True], "held back: second read with js")
+        eq(run("no runtime", plain={"warnings": ["This video is age-restricted; some (or all) formats may be missing"]},
+               runtime=None), "plain", "held back, no runtime: the first read stands")
+        eq(len(calls), 1, "no runtime: one read")
+        eq(run("format", plain={"error": "ERROR: [youtube] x: Requested format is not available."}, js={},
+               runtime={"quickjs": {}}), "js", "format error: read again with the runtime")
+        eq(run("private", plain={"error": "ERROR: [youtube] x: Private video"}, runtime={"deno": {}}),
+           "error: ERROR: [youtube] x: Private video", "a private video isn't read twice")
+        eq((len(calls), found), (1, []), "private: one read, no runtime looked for")
+        eq(run("js fails", plain={"warnings": ["Signature solving failed: Some (or all) formats may be missing."]},
+               js={"error": "deno crashed"}, runtime={"deno": {}}), "plain", "runtime read fails: the first stands")
+        eq(run("other site", url="https://soundcloud.com/a/b", plain={}, runtime={"deno": {}}), "plain", "other site")
+        eq((calls[0][2], found), (False, []), "other site: no warnings kept, no runtime looked for")
+    finally:
+        E._read_once, E.js_runtime = real
+    # building options never looks for a runtime unless asked
+    E.js_runtime = lambda: (_ for _ in ()).throw(AssertionError("looked for a runtime"))
+    try:
+        eq(E.base_options()["js_runtimes"], {}, "base_options: no runtime (yt-dlp would look for deno on the PATH)")
+    finally:
+        E.js_runtime = real[1]
+    need(E._held_back("n challenge solving failed: Some (or all) formats may be missing."), "_held_back n")
+    need(not E._held_back(always), "_held_back ignores the every-read warning")
+
+
 def main():
     workdir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.environ.get("TEMP", "."), "ytd_units")
     r = C.Results(workdir, "units")
@@ -588,6 +650,7 @@ def main():
     r.case("settings", settings)
     r.case("spotify", spotify)
     r.case("review fixes", review_fixes, workdir)
+    r.case("js on demand", js_on_demand)
     r.finish()
 
 

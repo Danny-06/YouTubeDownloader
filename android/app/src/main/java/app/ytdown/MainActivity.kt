@@ -76,8 +76,8 @@ class MainActivity : ComponentActivity() {
                 val (kind, url) = part.split("|", limit = 2)
                 runOnUiThread { link.value = url }
                 val reader = mapOf("profile" to "profile_read", "comparejs" to "compare_js")[kind]
-                if (kind == "nojsdl") {
-                    try { py?.callAttr("download_no_js", url, cacheDir.path, Say { say(it) }) }
+                if (kind == "cachedl") {
+                    try { py?.callAttr("download_to_cache", url, cacheDir.path, Say { say(it) }) }
                     catch (e: Throwable) { say("Failed: $e") }
                 } else if (reader != null) {
                     try { py?.callAttr(reader, url, Say { say(it) }) } catch (e: Throwable) { say("Failed: $e") }

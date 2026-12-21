@@ -2016,7 +2016,7 @@ class App:
                          "and Spotify tracks (found on YouTube).\n\n"
                          f"yt-dlp {yt_dlp.version.__version__}  ({source})\n"
                          f"ffmpeg: {'built in' if E.find_ffmpeg() else 'not found'}\n"
-                         f"deno: {'found' if E.find_deno() else 'not installed (optional)'}\n\n"
+                         f"deno: {'next to the app, used when YouTube needs it' if E.find_deno() else 'not installed (optional)'}\n\n"
                          "When downloads stop working, use Help > Update yt-dlp.",
                          [("Close", None, "primary")], width=480)
 

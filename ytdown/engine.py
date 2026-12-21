@@ -119,21 +119,34 @@ def find_deno():
     return path if os.path.isfile(path) else None
 
 
-def base_options():
+def js_runtime():
+    """The JavaScript runtime yt-dlp can solve YouTube's checks with: deno.exe next to the app, deno on the PATH, or
+    the Android app's QuickJS (deno has no Android build). None: there is none. Looked for only when a read needs
+    one (see base_options)."""
+    import shutil
+    deno = find_deno() or shutil.which("deno")
+    if deno:
+        return {"deno": {"path": deno}}
+    quickjs = os.environ.get("YTD_QUICKJS")
+    if quickjs and os.path.isfile(quickjs):
+        return {"quickjs": {"path": quickjs}}
+    return None
+
+
+def base_options(js=False):
+    """js: hand yt-dlp a JavaScript runtime. Without one (the default) yt-dlp reads YouTube as the clients that need
+    no JavaScript: the same qualities, and much quicker (on a phone 3-4 s instead of 15, most of it the solving).
+    _read_now reads again with one when YouTube held formats back."""
     opts = {"quiet": True, "no_warnings": True, "noprogress": True, "consoletitle": False, "logger": SilentLogger(),
             "sleep_interval_requests": 0.75,  # seconds between requests while reading, as in yt-dlp's "sleep" preset
             # a dropped connection continues where it stopped: yt-dlp's command line retries 10 times, but used as a
             # library it doesn't retry at all unless told (one dropped connection failed the whole download)
-            "retries": 10, "fragment_retries": 10, "file_access_retries": 3}
+            "retries": 10, "fragment_retries": 10, "file_access_retries": 3,
+            # ({} = none: yt-dlp's own default would look for deno on the PATH on every read)
+            "js_runtimes": (js_runtime() or {}) if js else {}}
     ffmpeg = find_ffmpeg()
     if ffmpeg:
         opts["ffmpeg_location"] = ffmpeg
-    deno = find_deno()
-    quickjs = os.environ.get("YTD_QUICKJS")  # the Android app's (deno has no Android build)
-    if deno:
-        opts["js_runtimes"] = {"deno": {"path": deno}}
-    elif quickjs and os.path.isfile(quickjs):
-        opts["js_runtimes"] = {"quickjs": {"path": quickjs}}
     return opts
 
 
@@ -1136,13 +1149,57 @@ def _spotify_playlist(url):
     return Playlist(title, c["owner"] if c["kind"] != "artist" else c["title"], entries, note=c.get("note") or "")
 
 
+class _WarningsKept(SilentLogger):
+    def __init__(self):
+        self.warnings = []
+
+    def warning(self, msg):
+        self.warnings.append(str(msg))
+
+
+# What yt-dlp says when YouTube's clients that need no JavaScript held formats back ("No supported JavaScript
+# runtime could be found" is said on every read without one, and means nothing by itself)
+_HELD_BACK = ("formats may be missing", "Requested format is not available", "No video formats found",
+              "not available on this app", "Only images are available")
+
+
+def _held_back(text):
+    return any(m in text for m in _HELD_BACK) and "No supported JavaScript runtime" not in text
+
+
 def _read_now(url):
-    """One read from the site (read_raw decides when)."""
+    """One read from the site (read_raw decides when). YouTube is read without a JavaScript runtime first, and again
+    with one (when there is one) only if YouTube held formats back."""
+    if site_of(split_part(url)[0]) != "youtube":
+        return _read_once(url)
+    kept = _WarningsKept()
+    try:
+        raw = _read_once(url, logger=kept)
+    except (DownloadCancelled, MultiVideo, IsPlaylist):
+        raise
+    except Exception as ex:
+        if not (_held_back(str(ex)) and js_runtime()):
+            raise
+        return _read_once(url, js=True)
+    if any(_held_back(w) for w in kept.warnings) and js_runtime():
+        try:
+            return _read_once(url, js=True)
+        except (DownloadCancelled, MultiVideo, IsPlaylist):
+            raise
+        except Exception:
+            _keep(url, raw, raw.get("webpage_url"))  # (the first read is still good, if short of a few formats)
+    return raw
+
+
+def _read_once(url, js=False, logger=None):
+    """One read: js hands yt-dlp the JavaScript runtime, logger gets its warnings."""
     base, part = split_part(url)
     social = site_of(base) in SOCIAL
     signin = login_options(base)
     # (writesubtitles: some sites' extractors only look for subtitles when asked; nothing is written by a read)
-    opts = dict(base_options(), skip_download=True, noplaylist=True, writesubtitles=True, **signin)
+    opts = dict(base_options(js), skip_download=True, noplaylist=True, writesubtitles=True, **signin)
+    if logger is not None:
+        opts["logger"] = logger
     opts.update(_stream_ydl_options(base))  # (a stream link's key and Referer)
     if part:
         opts.update(noplaylist=False, playlist_items=str(part))

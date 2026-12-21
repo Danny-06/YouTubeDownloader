@@ -41,7 +41,7 @@ A Windows app built on [yt-dlp](https://github.com/yt-dlp/yt-dlp). `dist\YouTube
 
 YouTube changes often. Use **Help > Update yt-dlp**: it downloads the newest release from GitHub, checks it against the release's SHA-256 list, and switches to it on restart. Or replace the `yt-dlp` file next to the exe with the newest `yt-dlp` (platform-independent) file from the [releases page](https://github.com/yt-dlp/yt-dlp/releases).
 
-If formats go missing, put a [deno](https://deno.com) `deno.exe` next to the exe. The app uses it automatically for YouTube's JavaScript checks.
+If formats go missing, put a [deno](https://deno.com) `deno.exe` next to the exe. The app reads YouTube without it first (quicker, and normally the same qualities) and uses it for YouTube's JavaScript checks only when a video's formats are held back.
 
 "Sign in to confirm you're not a bot" means YouTube is limiting this computer for a while, not that the video is gone. Videos hit by it while loading are marked *Not loaded* instead of *Unavailable* and can be loaded again with Retry. During a download run the queue stops and keeps the rest waiting.
 
