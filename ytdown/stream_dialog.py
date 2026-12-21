@@ -50,8 +50,9 @@ class StreamDialog(ctk.CTkToplevel):
         self.bind("<Return>", lambda e: self._done())
         self.update_idletasks()
         center_on(self, parent, self.WIDTH, req_height(self))
-        show_dialog(self)
-        (self.name if editing else self.link).focus_set()
+        first = self.name if editing else self.link
+        first.focus_set()
+        show_dialog(self, focus=first)  # the dialog's own focus_force would leave the focus on the window
 
     def _field(self, card, label, value, hint, browse=None):
         ctk.CTkLabel(card, text=label, font=T.font(12, "bold"), text_color=T.MUTED, anchor="w").pack(fill="x",

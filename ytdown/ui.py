@@ -26,7 +26,7 @@ from .logins import LoginsDialog, describe as describe_logins
 from .stream_dialog import StreamDialog
 from .playlist import PlaylistDialog
 from .subtitles import SubtitlesDialog, defaults_subtitles_label, subtitle_files
-from .queue_store import PENDING, STOPPED, QueueStore, from_dict, read_rows, to_dict
+from .queue_store import PENDING, STOPPED, STOPPED_PROCESSING, QueueStore, dumps, from_dict, read_rows, to_dict
 from .queue_view import EDITABLE, Item, VirtualQueue, can_embed_chapters, chapters_menu, ellipsize
 from .widgets import (ChoiceDialog, Dropdown, MenuBar, PopupMenu, ThumbLoader, arrows_leave_selection, button, center_on, dark_titlebar, frozen, grab_free_while_minimized, keep_on_screen,
                       center_screen, click_anywhere, fit_screen, icon, prepare_dialog, req_height, set_window_icon, show_dialog,
@@ -62,6 +62,7 @@ SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
 LOADERS = 9  # threads reading video info: engine.READ_AT_ONCE for each of three sites
 PAUSE = (5.0, 10.0)  # seconds between two downloads, what yt-dlp recommends for YouTube
 CANCELLED = "Cancelled. Retry continues where it stopped."
+CANCELLED_PROCESSING = "Cancelled while it was processed. Retry downloads it again."  # (see engine.fetch)
 DEFAULT_QUALITIES = ("Best", "2160p", "1440p", "1080p", "720p", "480p", "360p")
 # each has its own defaults (sites.py): YouTube, X, Instagram, TikTok, Facebook, SoundCloud, Spotify, and Other sites
 DEFAULT_SITES = E.DEFAULT_SITES
@@ -127,7 +128,9 @@ def settings_from(s):
     return {"site_defaults": site_defaults,
             "defaults_site": s["defaults_site"] if isinstance(s.get("defaults_site"), str)
             and s["defaults_site"] in site_defaults else "youtube",
-            "outdir": outdir if isinstance(outdir, str) and outdir and os.path.isdir(outdir)
+            # (kept while it isn't there: a USB or network drive that isn't connected now is asked about when
+            # downloading, not silently replaced by Downloads)
+            "outdir": os.path.normpath(outdir) if isinstance(outdir, str) and outdir.strip() and os.path.isabs(outdir)
             else default_download_dir(),
             "dark": flag("dark", True), "log_open": flag("log_open", True), "x_bird": flag("x_bird", False),
             "preview_volume": float(number("preview_volume", 80, 0, 100)),
@@ -135,6 +138,18 @@ def settings_from(s):
                        "file": lg.get("file") if isinstance(lg.get("file"), str) else ""},
             "preview_loop": flag("preview_loop", False),
             "log_height": number("log_height", 118, 40, 2000)}
+
+
+def trim_link(url):
+    """A link as written in a sentence loses the punctuation after it: "…watch?v=abc," / "(…watch?v=abc)" /
+    "<…>". A closing bracket that the link itself opened stays."""
+    while url and url[-1] in ".,;:!?'\">»”’":
+        url = url[:-1]
+    while url and url[-1] in ")]}" and url.count(url[-1]) > url.count({")": "(", "]": "[", "}": "{"}[url[-1]]):
+        url = url[:-1]
+        while url and url[-1] in ".,;:!?'\"":
+            url = url[:-1]
+    return url
 
 
 def default_download_dir():
@@ -267,7 +282,9 @@ class App:
         self.calls = queue.Queue()
         self.to_load = deque()  # videos whose info has to be read
         self.loaders = 0  # threads reading them
-        self.blocked_run = ""  # why YouTube stopped the last run of the queue
+        self.blocked_sites = {}  # sites that stopped answering in the last run, and why (see _run_queue)
+        self.run_items = set()
+        self.cut_windows = {}  # id(card) -> its open Cut window
         self.thumbs = ThumbLoader(self.call_soon)
         self._header_job = None
         self._names_job = None
@@ -284,6 +301,18 @@ class App:
         self.apply_theme()
         self.refresh_queue_header()
         self.log("info", "Ready", f"Saving to {self.short_outdir()}")
+        if not os.path.isdir(self.outdir):
+            self.log("warn", "The save folder isn't there now", f"{self.outdir}: it's made when downloading, or "
+                                                                "asked about if its drive isn't connected")
+
+        def sweep():  # Cut previews' leftovers in the temp folder (old copies, files of windows that were killed)
+            try:
+                from . import media
+
+                media.sweep_temp()
+            except Exception:
+                pass
+        threading.Thread(target=sweep, daemon=True, name="sweep").start()
         if private:
             self.log("info", "Private window", "its videos and settings are not kept after it's closed")
         selfrepair.on_restore = lambda n: self.call_soon(
@@ -340,12 +369,12 @@ class App:
                 self.call_soon(self._became_playlist, it, pl.url)
             except Exception as ex:
                 block = E.block_reason(ex)
-                self.call_soon(self._info_failed, it, E.clean_error(ex), block)
+                self.call_soon(self._info_failed, it, E.clean_error(ex), block, E.is_transient(ex))
                 if block:  # asking that site for the rest would only make it last longer; they wait for Retry
-                    site = E.site_of(it.url)
+                    site = E.limit_key(it.url)
                     with self.lock:
-                        rest = [r for r in self.to_load if E.site_of(r.url) == site]
-                        self.to_load = deque(r for r in self.to_load if E.site_of(r.url) != site)
+                        rest = [r for r in self.to_load if E.limit_key(r.url) == site]
+                        self.to_load = deque(r for r in self.to_load if E.limit_key(r.url) != site)
                     self.call_soon(self._not_tried, rest, block)
             else:
                 self.call_soon(self._info_ready, it, info)
@@ -361,13 +390,32 @@ class App:
 
     def _autosave(self):
         if not self.closing:
-            if self.store.owner:
+            try:
+                # (a second window keeps its own file up to date too: a crash or shutdown mustn't lose its queue;
+                # the owner of queue.json takes it in at its next start)
                 self.store.save(self.items)
-            self.root.after(5000, self._autosave)
+            finally:
+                self.root.after(5000, self._autosave)
 
     # ---- threading helpers -------------------------------------------------------
     def call_soon(self, fn, *args):
         self.calls.put((fn, args))
+
+    def _run_call(self, fn, args):
+        """One worker-to-window call. An error in it is logged and the next calls still run (one bad call must
+        not stop progress, statuses and thumbnails for good)."""
+        try:
+            fn(*args)
+        except tk.TclError:
+            pass
+        except Exception as ex:
+            import traceback
+
+            traceback.print_exc()
+            try:
+                self.log("error", "Something went wrong in the app", f"{getattr(fn, '__name__', fn)}: {ex}")
+            except Exception:
+                pass
 
     def _drain(self):
         while True:
@@ -375,23 +423,21 @@ class App:
                 fn, args = self.calls.get_nowait()
             except queue.Empty:
                 return
-            try:
-                fn(*args)
-            except tk.TclError:
-                pass
+            self._run_call(fn, args)
 
     def pump(self):
+        # the next round is booked first: a call that opens a dialog (its own event loop) doesn't hold the rest up
+        try:
+            self.root.after(30, self.pump)
+        except tk.TclError:
+            return  # (the window is gone)
         start = time.perf_counter()
         try:
             while time.perf_counter() - start < 0.03:
                 fn, args = self.calls.get_nowait()
-                try:
-                    fn(*args)
-                except tk.TclError:
-                    pass
+                self._run_call(fn, args)
         except queue.Empty:
             pass
-        self.root.after(30, self.pump)
 
     # ---- layout --------------------------------------------------------------------
     def build_menu(self):
@@ -468,9 +514,9 @@ class App:
         try:
             tmp = path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=1)
+                f.write(dumps(data, indent=1))
             os.replace(tmp, path)
-        except OSError as ex:
+        except (OSError, ValueError) as ex:
             self.log("error", "Couldn't export the queue", str(ex))
             return
         n = len(items)
@@ -492,19 +538,21 @@ class App:
         new, skipped, bad = [], 0, 0
         for d in rows:
             try:
-                it = from_dict(d)
+                it = from_dict(d, keep_stream=False)
             except Exception:
                 bad += 1
                 continue
             if (it.url, it.filename) in have:
-                skipped += 1  # already in the queue (imported twice)
+                skipped += 1  # already in the queue (imported twice): the card there keeps its key and Referer
                 continue
+            if it.stream:
+                E.set_stream(it.url, it.stream)
             if it.uid in uids:
                 it.uid = Item(it.url).uid
             have.add((it.url, it.filename))
             uids.add(it.uid)
             new.append(it)
-        folder = data.get("outdir")
+        folder = data.get("outdir") if isinstance(data.get("outdir"), str) else None
         if (new and folder and os.path.isdir(folder)
                 and os.path.normcase(os.path.normpath(folder)) != os.path.normcase(self.outdir)):
             if ChoiceDialog.ask(self.root, "Save folder",
@@ -620,7 +668,7 @@ class App:
         self.review_fix_btn = button(bar, "Fix the rest automatically", self.fix_reviewed, kind="secondary",
                                      height=30)
         self.review_fix_btn.grid(row=0, column=1, padx=(0, 6))
-        self.review_dl_btn = button(bar, "Download now", self.download_all, kind="primary", height=30, width=120)
+        self.review_dl_btn = button(bar, "Download now", self.download_reviewed, kind="primary", height=30, width=120)
         self.review_dl_btn.grid(row=0, column=2, padx=(0, 6))
         button(bar, "Show all videos", self.end_review, kind="ghost", height=30, width=120).grid(
             row=0, column=3, padx=(0, 8))
@@ -772,7 +820,13 @@ class App:
                 return
             if w is not None and str(w).startswith(str(panel)) and not str(w).startswith(str(self.bottom_area)):
                 PopupMenu.close_current()
-                canvas.yview_scroll(int(-e.delta / 120 * 3), "units")
+                # (a touchpad sends small steps: what's left of one is added to the next, not lost)
+                rest[0] += -e.delta / 120 * 3
+                n = int(rest[0])
+                rest[0] -= n
+                if n:
+                    canvas.yview_scroll(n, "units")
+        rest = [0.0]
         self._side_wheel = wheel
         self.root.bind_all("<MouseWheel>", wheel, add="+")
         canvas.configure(yscrollincrement=12)
@@ -854,8 +908,11 @@ class App:
             self.add_links(text)
 
     def add_links(self, text):
-        urls = re.findall(r"https?://\S+|spotify:(?:track|album|playlist|artist):\w+", text) or \
-            [t for t in text.split() if "." in t]
+        urls = [trim_link(u) for u in re.findall(
+            r"https?://\S+|spotify:(?:user:[^:\s]+:)?(?:track|album|playlist|artist|episode|show):\w+", text)]
+        if not urls:  # links written without https:// ("youtube.com/watch?v=…", "www.site.com/…"), not words
+            urls = ["https://" + trim_link(t) for t in text.split()
+                    if re.match(r"(?:www\.)?[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}/\S", t, re.I) or t.lower().startswith("www.")]
         if not urls:
             self.log("warn", "That doesn't look like a link", ellipsize(text.strip(), 60))
             return
@@ -976,10 +1033,15 @@ class App:
         self.refresh_queue_header()
         self.schedule_names()
 
-    def _info_failed(self, it, message, block=""):
+    def _info_failed(self, it, message, block="", transient=False):
+        if it not in self.items or it.status != "fetching":
+            return  # (removed meanwhile)
         name = ellipsize(it.title or it.url, 50)
         if block:  # about this computer, not about the video: it can be loaded later
             self._set_blocked(it, block)
+            self.log("warn", "Not loaded", f"{name}: {message}")
+        elif transient:  # no connection, a timeout, the site's server failing: it stays, with Retry
+            it.status, it.error = "blocked", f"Not loaded: {message}. Retry when the connection works."
             self.log("warn", "Not loaded", f"{name}: {message}")
         else:
             it.status, it.error = "unavailable", message
@@ -1018,6 +1080,8 @@ class App:
         bad = len(pl.entries) - len(pl.available)
         self.log("info", f"Playlist: {ellipsize(pl.title, 60)}",
                  f"{len(pl.entries)} videos" + (f", {bad} unavailable" if bad else ""))
+        if getattr(pl, "note", ""):  # (what the list is missing: a long Spotify playlist's rest, say)
+            self.log("warn", f"Playlist: {ellipsize(pl.title, 60)}", pl.note)
         PlaylistDialog(self, pl, self._add_entries)
 
     def _add_entries(self, entries):
@@ -1052,7 +1116,7 @@ class App:
             self.items[:] = [it for it in self.items if id(it) not in gone]
         for it in doomed:
             if it.status not in ("done", "unavailable"):  # may have a partial download
-                E.remove_work_dir(self.outdir, it.uid)
+                E.remove_work_dir(it.work_outdir or self.outdir, it.uid)
         self.queue.layout()
         self.refresh_queue_header()
         self.schedule_names()
@@ -1152,9 +1216,9 @@ class App:
             counts[it.status] = counts.get(it.status, 0) + 1
         self.count_label.configure(text=f"{n} video{'s' if n != 1 else ''}" if n else "")
         parts = []
-        for key, label in (("done", "done"), ("downloading", "downloading"), ("queued", "queued"),
-                           ("ready", "ready"), ("fetching", "loading"), ("failed", "failed"), ("cancelled", "cancelled"),
-                           ("blocked", "not loaded"), ("unavailable", "unavailable")):
+        for key, label in (("done", "done"), ("downloading", "downloading"), ("processing", "processing"),
+                           ("queued", "queued"), ("ready", "ready"), ("fetching", "loading"), ("failed", "failed"),
+                           ("cancelled", "cancelled"), ("blocked", "not loaded"), ("unavailable", "unavailable")):
             if counts.get(key):
                 parts.append(f"{counts[key]} {label}")
         self.summary.configure(text=" · ".join(parts) if parts else "Add videos to get started")
@@ -1247,9 +1311,20 @@ class App:
         heading = ellipsize(it.info.title or it.title or it.url, 70)
         if it.info.subtitles is None:
             heading += "\nIts languages are read when it's downloaded: tick the ones to take if it has them."
-        if SubtitlesDialog.ask(self.root, it.settings, it.info.subtitles, heading):
+        s = it.settings.copy()  # (taken over only if the card didn't start downloading while the window was open)
+        if SubtitlesDialog.ask(self.root, s, it.info.subtitles, heading) and self.can_edit(it, "Subtitles"):
+            it.settings.__dict__.update(s.__dict__)
             self.queue.refresh(it)
             self.schedule_names()  # its subtitle files may take a name in the folder
+
+    def can_edit(self, it, what):
+        """Whether a card's choices can still change: not once its download started (the download took its own
+        copy of them, so a change would be shown on the card but not be in the file)."""
+        if it in self.items and it.status in EDITABLE:
+            return True
+        if it in self.items:
+            self.log("warn", f"{what} not changed: {ellipsize(it.title, 60)}", "It's downloading already.")
+        return False
 
     def refresh_default_fields(self):
         audio = self.defaults.mode == "Audio only"
@@ -1325,6 +1400,33 @@ class App:
             self.save()
             self.schedule_names()
 
+    def _folder_reachable(self):
+        """The save folder, or the drive it's on, is there (a missing folder on it is made when downloading). When
+        the drive isn't (a USB or network drive not connected), ask: wait, or choose another folder."""
+        path = self.outdir
+        root = os.path.splitdrive(path)[0] + os.sep if os.path.splitdrive(path)[0] else os.path.dirname(path)
+        if os.path.isdir(path) or (root and os.path.isdir(root)):
+            return True
+        choice = ChoiceDialog.ask(self.root, "The save folder isn't there",
+                                  f"{path} can't be reached: its drive may not be connected. Connect it and download "
+                                  "again, or save somewhere else.",
+                                  [("Cancel", None, "ghost"), ("Use Downloads", "downloads", "secondary"),
+                                   ("Choose a folder…", "choose", "primary")], width=520)
+        if choice == "downloads":
+            self.outdir = default_download_dir()
+        elif choice == "choose":
+            d = filedialog.askdirectory(parent=self.root, title="Save to")
+            if not d:
+                return False
+            self.outdir = os.path.normpath(d)
+        else:
+            return False
+        self.update_folder_label()
+        self.log("info", "Save folder changed", self.short_outdir())
+        self.save()
+        self.schedule_names()
+        return True
+
     def _folder_fits(self, path):
         if not N.folder_too_long(path):
             return True
@@ -1374,13 +1476,26 @@ class App:
         self.update_names()
         self.log("info", f"Renamed {len(items)} video{'s' if len(items) != 1 else ''} to avoid name problems")
 
-    def start_review(self, items):
+    def start_review(self, items, todo=None):
+        """Show only these cards to rename them. todo: what was being downloaded when the names were asked about
+        (one card's Download, or Download all): the bar's Download now downloads that."""
         for it in self.items:
             it.reviewing = False
         for it in items:
             it.reviewing = True
+        self.review_todo = list(todo if todo is not None else items)
         self.queue.set_filter(lambda it: it.reviewing)
         self.update_names()
+
+    def download_reviewed(self):
+        todo = [it for it in getattr(self, "review_todo", []) if it in self.items]
+        self.end_review()
+        if len(todo) == 1:
+            self.download_now(todo[0])
+        elif todo and not (self.runner and self.runner.is_alive()):
+            self._start(todo)
+        else:
+            self.download_all()
 
     def end_review(self):
         for it in self.items:
@@ -1448,14 +1563,20 @@ class App:
             self.root.after(300, lambda: self.download_now(it))
 
     def _next_queued(self):
-        """(under self.lock) What downloads next: cards whose Download was pressed first, else the queue's order."""
+        """(under self.lock) What downloads next: cards whose Download was pressed first, else the queue's order.
+        Cards of a site that is limiting requests in this run are passed over (they're set back to Ready)."""
+        blocked = getattr(self, "blocked_sites", {})
+        for i in self.items:
+            if i.status == "queued" and blocked and E.limit_key(i.url) in blocked:
+                i.status = "ready"
+                self.call_soon(self._blocked, i, blocked[E.limit_key(i.url)])
         self.first_up = [i for i in self.first_up if i.status == "queued" and i in self.items]
         if self.first_up:
             return self.first_up[0]
         return next((i for i in self.items if i.status == "queued"), None)
 
     def _start(self, todo):
-        if not todo or not self._folder_fits(self.outdir):
+        if not todo or not self._folder_reachable() or not self._folder_fits(self.outdir):
             return
         self.update_names()
         bad = [it for it in todo if it.name_problems]
@@ -1464,7 +1585,7 @@ class App:
             if choice is None:
                 return
             if choice == "review":
-                self.start_review(bad)
+                self.start_review(bad, todo)
                 return
             self.fix_names(bad)
         if self.queue.filter is not None:
@@ -1500,22 +1621,24 @@ class App:
     def _run_queue(self):
         """Downloads one video after the other. Cutting, converting, tags and cover run on a second worker
         (_process_work), so the next download starts while the last one is still being processed."""
-        self.blocked_run = ""
+        self.blocked_sites = {}  # site (E.limit_key) -> why it stopped answering in this run
+        self.run_items = set()  # (ids of) the cards this run downloaded or tried
         to_process = queue.Queue()
         processor = threading.Thread(target=self._process_work, args=(to_process,), daemon=True)
         processor.start()
         first = True
-        while not self.cancel_flag.is_set() and not self.blocked_run:
-            if not first and not self._pause():
-                break
+        while True:
+            if not first:
+                self._pause()  # (returns at once when cancelled or nothing is left)
             with self.lock:
-                it = self._next_queued()
-                if it:
-                    it.status = "downloading"
-                else:
-                    self.run_ending = True  # (a card's Download now waits for this run to end, then starts one)
-            if it is None:
-                break
+                # "nothing more" and run_ending are decided together, so a card's Download pressed from now on waits
+                # for this run to end and then starts its own, instead of being queued here after the last look
+                it = None if self.cancel_flag.is_set() else self._next_queued()
+                if it is None:
+                    self.run_ending = True
+                    break
+                it.status = "downloading"
+                self.run_items.add(id(it))
             first = False
             job = self._download_one(it)
             if job:
@@ -1523,12 +1646,11 @@ class App:
         to_process.put(None)
         processor.join()
         with self.lock:
-            self.run_ending = True
             self.first_up = []
             for i in self.items:
                 if i.status == "queued":
                     i.status = "ready"
-        self.call_soon(self._queue_finished)
+        self.call_soon(self._queue_finished, threading.current_thread())
 
     def _pause(self):
         """Wait a bit before the next download, so the site (YouTube, X, Instagram) doesn't take us for a bot. False: there's none, or
@@ -1555,7 +1677,13 @@ class App:
     def _download_one(self, it):
         s = it.settings.copy()
         outdir = self.outdir
-        name = N.check(it.filename or it.title or "video", max_len=N.room(outdir))[0]
+        if it.work_outdir and os.path.normcase(os.path.normpath(it.work_outdir)) != os.path.normcase(
+                os.path.normpath(outdir)):
+            E.remove_work_dir(it.work_outdir, it.uid)  # (the save folder changed: it starts over in the new one)
+        it.work_outdir = outdir
+        # a name of only spaces or dots is no name: the title is used, as the card says
+        name = N.check(it.filename if (it.filename or "").strip(" .") else (it.title or "video"),
+                       max_len=N.room(outdir))[0]
         started = time.time()
         last = [0.0]
         both = s.mode == "Video + audio"
@@ -1607,8 +1735,9 @@ class App:
             self.call_soon(self._finished, it, "cancelled", None, CANCELLED)
         except Exception as ex:
             block = E.block_reason(ex)
-            if block:
-                self.blocked_run = block
+            if block:  # that site's other cards wait too; the other sites' go on
+                with self.lock:
+                    self.blocked_sites[E.limit_key(it.url)] = block
                 self.call_soon(self._blocked, it, block)
             else:
                 self.call_soon(self._finished, it, "failed", None, E.clean_error(ex))
@@ -1634,7 +1763,7 @@ class App:
                                                                                        label),
                                 cancelled=self.cancel_flag.is_set)
             except E.DownloadCancelled:
-                self.call_soon(self._finished, it, "cancelled", None, CANCELLED)
+                self.call_soon(self._finished, it, "cancelled", None, CANCELLED_PROCESSING)
             except Exception as ex:
                 self.call_soon(self._finished, it, "failed", None, E.clean_error(ex))
             else:
@@ -1680,7 +1809,19 @@ class App:
             return
         from .cutter import CutDialog
 
-        CutDialog(self, it, self._cut_chosen)
+        open_one = self.cut_windows.get(id(it))
+        if open_one is not None:  # (a double click: one window per card)
+            try:
+                if open_one.winfo_exists():
+                    open_one.lift()
+                    open_one.focus_force()
+                    return
+            except tk.TclError:
+                pass
+        win = CutDialog(self, it, self._cut_chosen)
+        self.cut_windows[id(it)] = win
+        win.bind("<Destroy>", lambda e, k=id(it), w=win: self.cut_windows.pop(k, None) if e.widget is w else None,
+                 add="+")
 
     def choose_thumb(self, it):
         kinds = " ".join(f"*.{x}" for x in E.IMAGE_TYPES)
@@ -1709,11 +1850,15 @@ class App:
                  os.path.basename(path))
 
     def _cut_chosen(self, it, cut):
+        if not self.can_edit(it, "Cut"):
+            return
+        had = it.cut
         it.cut = cut
         if it.card:
             it.card.render()
         if cut is None:
-            self.log("info", f"Cut removed: {ellipsize(it.title, 60)}")
+            if had is not None:
+                self.log("info", f"Cut removed: {ellipsize(it.title, 60)}")
         else:
             self.log("info", f"Cut set: {ellipsize(it.title, 60)}", cut.describe())
 
@@ -1745,21 +1890,24 @@ class App:
         self.refresh_queue_header()
         self.schedule_names()
 
-    def _queue_finished(self):
+    def _queue_finished(self, thread=None):
+        if thread is not None and self.runner is not thread:
+            return  # (a new run started meanwhile: it's that one's)
         for it in self.items:
-            if it.status == "ready" and it.info and it.detail.startswith("Waiting"):
+            if it.status == "ready" and it.info and (it.detail.startswith("Waiting") or it.detail == "Next"):
                 self.update_item(it, "ready", 0.0, "")
-        done = sum(1 for i in self.items if i.status == "done")
-        failed = sum(1 for i in self.items if i.status == "failed")
+        mine = [i for i in self.items if id(i) in self.run_items]  # (this run's, not earlier ones')
+        done = sum(1 for i in mine if i.status == "done")
+        failed = sum(1 for i in mine if i.status == "failed")
         self.runner = None
         self.refresh_queue_header()
-        if self.blocked_run:
-            left = sum(1 for i in self.items if i.status == "ready")
-            self.log("warn", "Queue stopped", f"{self.blocked_run}. Wait a while (up to an hour or more), then press "
-                                              f"Download all: {left} video{'s' if left != 1 else ''} waiting")
-        elif failed:
+        for site, block in self.blocked_sites.items():
+            left = sum(1 for i in self.items if i.status == "ready" and E.limit_key(i.url) == site)
+            self.log("warn", "Stopped for now", f"{block}. Wait a while (up to an hour or more), then press "
+                                                f"Download all: {left} video{'s' if left != 1 else ''} waiting")
+        if failed:
             self.log("warn", "Queue finished", f"{done} done, {failed} failed")
-        elif not self.cancel_flag.is_set():
+        elif not self.cancel_flag.is_set() and (done or not self.blocked_sites):
             self.log("ok", "All downloads finished", f"{done} saved in {self.short_outdir()}")
 
     # ---- activity log -----------------------------------------------------------------------------
@@ -1926,9 +2074,11 @@ class App:
 
     def _ytdlp_downloaded(self, latest):
         self.log("ok", f"yt-dlp {latest} is ready", "it's used after a restart")
+        kept = ("This private window's videos are not kept: Later lets you download them first." if self.private
+                else "The queue is kept.")
         choice = ChoiceDialog.ask(self.root, "Restart to finish", f"yt-dlp {latest} is downloaded. Restart the app "
-                                  "now to use it? The queue is kept.",
-                                  [("Later", None, "ghost"), ("Restart now", "go", "primary")])
+                                  f"now to use it? {kept}",
+                                  [("Later", None, "ghost"), ("Restart now", "go", "primary")], width=480)
         if choice == "go":
             self.on_close(ask=False, then=lambda: ytdlp_loader.restart(*(["--private"] if self.private else [])))
 
@@ -1951,6 +2101,24 @@ class App:
             "preview_volume": getattr(self, "preview_volume", 80),
             "preview_loop": getattr(self, "preview_loop", False),
         })
+
+    def _remove_work_dir_now(self, it):
+        """Delete a card's partial download, trying again for a moment while a file in it is still held."""
+        folder = os.path.join(it.work_outdir or self.outdir, f".ytdl-{it.uid}")
+        for _ in range(10):
+            E.remove_work_dir(it.work_outdir or self.outdir, it.uid)
+            if not os.path.exists(folder):
+                return
+            time.sleep(0.3)
+
+    def _forget_previews(self):
+        """A private window's Cut previews (copies of the videos in the temp folder) go with it."""
+        try:
+            from . import media
+
+            media.forget_preview_copies([it.url for it in self.items] + [it.info.url for it in self.items if it.info])
+        except Exception:
+            pass
 
     def _confirm_close(self):
         """Warn about videos still to download. True to close."""
@@ -1982,26 +2150,39 @@ class App:
                 self._asking_close = False
         self.closing = True
         self.save()  # the window's place and size, before it's hidden
-        active = [it for it in self.items if it.status in ("downloading", "processing")]
+        for win in list(self.cut_windows.values()):  # (they stop their players and preview downloads)
+            try:
+                win.close()
+            except Exception:
+                pass
+        active = [(it, it.status) for it in self.items if it.status in ("downloading", "processing")]
         if self.runner and self.runner.is_alive():
             self.cancel_flag.set()
             self.root.withdraw()
             self.runner.join(4)  # let it stop properly, or finish if it was about to
+        if self.private and self.runner and self.runner.is_alive():
+            # a converter that doesn't watch Cancel still holds its files: stopped first, so they can be deleted
+            procs.stop_ffmpeg()
+            self.runner.join(6)
         self._drain()
-        for it in active:
+        for it, was in active:
             if it.status == "cancelled":
-                it.detail = it.error = STOPPED
+                it.detail = it.error = STOPPED if was == "downloading" else STOPPED_PROCESSING
         if self.private:  # nothing can continue them
             for it in self.items:
                 if it.status in PENDING:
-                    E.remove_work_dir(self.outdir, it.uid)
-        if not self.store.save(self.items):
+                    self._remove_work_dir_now(it)
+            self._forget_previews()
+        while not self.store.save(self.items):
             self.root.deiconify()
             choice = ChoiceDialog.ask(self.root, "The queue couldn't be saved",
                                       f"Writing to {self.store.folder} failed. If you close now, the videos still to "
                                       "download are forgotten.",
-                                      [("Try again", None, "primary"), ("Close anyway", "close", "ghost")], width=480)
-            if choice != "close":
+                                      [("Stay here", None, "ghost"), ("Try again", "again", "primary"),
+                                       ("Close anyway", "close", "ghost")], width=520)
+            if choice == "close":
+                break
+            if choice != "again":
                 self.closing = False
                 self.root.after(5000, self._autosave)
                 self._load([])  # go on loading
@@ -2010,6 +2191,12 @@ class App:
         self.thumbs.shutdown()
         # yt-dlp's converters (MP3, FLAC, merging) don't watch Cancel: their ffmpeg would go on after the app is gone
         procs.stop_ffmpeg()
+        try:
+            from . import media
+
+            media.sweep_temp(final=True)  # (this run's own preview files)
+        except Exception:
+            pass
         self.root.destroy()
         if then:
             then()

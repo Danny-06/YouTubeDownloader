@@ -153,6 +153,15 @@ class SubtitlesDialog(ctk.CTkToplevel):
                      font=T.font(12), text_color=T.MUTED, anchor="w", justify="left",
                      wraplength=width - 50).pack(fill="x", pady=(6, 0))
         self.prefs = prefs
+        if audio:
+            # An audio file can't hold subtitles: ticked languages only get saved as files next to it. (A fixed
+            # height, so the window doesn't grow when the warning appears.)
+            self.warn = ctk.CTkLabel(card, text="", font=T.font(12), text_color=T.WARN, anchor="w", justify="left",
+                                     wraplength=width - 50, height=34)
+            self.warn.pack(fill="x", pady=(6, 0))
+            for var in [self.file_var] + [v for _, v in self.lang_vars]:
+                var.trace_add("write", lambda *a: self._audio_warning())
+            self._audio_warning()
 
         row = ctk.CTkFrame(card, fg_color="transparent")
         row.pack(fill="x", pady=(16, 0))
@@ -171,6 +180,12 @@ class SubtitlesDialog(ctk.CTkToplevel):
             box.configure(height=max(3 * 28 + 6, listed - over / ctk.ScalingTracker.get_widget_scaling(self)))
         center_on(self, parent, width, req_height(self))
         show_dialog(self)
+
+    def _audio_warning(self):
+        """Audio only: languages ticked but "As files next to it" off saves nothing: say so (Done still works)."""
+        nothing = not self.file_var.get() and any(v.get() for _, v in self.lang_vars)
+        self.warn.configure(text="Audio files can't hold subtitles, so nothing is saved this way. Tick \"As files "
+                                 "next to it\" to get them as files." if nothing else "")
 
     def _done(self):
         s = self.s

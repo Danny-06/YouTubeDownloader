@@ -2,9 +2,12 @@
 
 import io
 import os
+import re
 import sys
 import threading
+import time
 import tkinter as tk
+import urllib.error
 import urllib.request
 from collections import OrderedDict
 
@@ -69,15 +72,19 @@ class frozen:
             if not ok:
                 return self
             img = Image.frombuffer("RGB", (w, h), buf.raw, "raw", "BGRX", 0, 1)
-            cover = tk.Toplevel(self.win)
+            cover = self.cover = tk.Toplevel(self.win)  # stored at once: whatever fails below, the except removes it
             cover.overrideredirect(True)
             cover.geometry(f"{w}x{h}+{self.win.winfo_rootx()}+{self.win.winfo_rooty()}")
             self.photo = ImageTk.PhotoImage(img, master=cover)
             tk.Label(cover, image=self.photo, bd=0, highlightthickness=0).pack()
             cover.update()  # on screen before anything changes
-            self.cover = cover
         except Exception:
-            self.cover = None
+            if self.cover is not None:
+                try:
+                    self.cover.destroy()
+                except Exception:
+                    pass
+            self.cover = self.photo = None
         return self
 
     def __exit__(self, *exc):
@@ -126,20 +133,108 @@ def prepare_dialog(win, parent, title):
     # Tk can give the window a new frame when it comes back (e.g. after the main window was minimized and
     # restored), and a new frame starts light: theme it again whenever it is shown
     win.bind("<Map>", lambda e: win.after_idle(lambda: dark_titlebar(win)) if e.widget is win else None, add="+")
+    release_on_destroy(win, own_dialog=True)
 
 
-def show_dialog(win):
+def release_on_destroy(win, own_dialog=False):
+    """When the window is destroyed: its pending timers (after_for) are cancelled, and CustomTkinter's scaling tracker
+    and the popup menus let go of it (they kept every closed dialog alive). own_dialog: a CTkToplevel just made."""
+    if getattr(win, "_ytd_release", False):
+        return
+    win._ytd_release = True
+    if own_dialog:
+        win._ytd_focus_cmd = _own_focus_binding(win)
+
+    def gone(e):
+        if e.widget is not win:
+            return
+        for job in list(getattr(win, "_ytd_jobs", ())):
+            try:
+                win.after_cancel(job)
+            except (tk.TclError, ValueError):
+                pass
+        win._ytd_jobs = set()
+        _drop_bind_all(win)
+        PopupMenu.forget_root(win)
+        ctk.ScalingTracker.window_dpi_scaling_dict.pop(win, None)
+        ctk.ScalingTracker.window_widgets_dict.pop(win, None)
+    win.bind("<Destroy>", gone, add="+")
+
+
+def _own_focus_binding(win):
+    """CTkToplevel adds an application-wide <Button-1> binding (set_focus) for each window and never removes it: the
+    command name of the one it just added (called right after the window was made), or None."""
+    try:
+        blocks = [b for b in str(win.tk.call("bind", "all", "<Button-1>")).splitlines() if "set_focus" in b]
+        m = re.search(r'\[(\d+set_focus) %#', blocks[-1]) if blocks else None
+        return m.group(1) if m else None
+    except tk.TclError:
+        return None
+
+
+def _drop_bind_all(win):
+    """The window is gone: its set_focus binding and command go too (one more of each stayed for every dialog)."""
+    name = getattr(win, "_ytd_focus_cmd", None)
+    if not name:
+        return
+    try:
+        blocks = [b for b in str(win.tk.call("bind", "all", "<Button-1>")).splitlines() if b.strip()]  # one per line
+        keep = [b for b in blocks if "[" + name + " " not in b]
+        win.tk.call("bind", "all", "<Button-1>", "".join(b + "\n" for b in keep))
+        win.tk.call("rename", name, "")
+        for w in (win, win._root()):  # tkinter would try to delete it again when its owner is destroyed
+            if name in (getattr(w, "_tclCommands", None) or ()):
+                w._tclCommands.remove(name)
+    except tk.TclError:
+        pass
+
+
+def after_for(win, ms, fn):
+    """win.after(ms, fn) that is cancelled when win is destroyed (a Tcl timer outlives its widget, and its command
+    name can be given to another callback later)."""
+    release_on_destroy(win)
+    job = None
+
+    def run():
+        win._ytd_jobs.discard(job)
+        fn()
+    job = win.after(ms, run)
+    if not hasattr(win, "_ytd_jobs"):
+        win._ytd_jobs = set()
+    win._ytd_jobs.add(job)
+    return job
+
+
+def show_dialog(win, focus=None):
+    """focus: the widget that gets the keyboard once the dialog is modal (focus_force on the window itself would
+    leave it on the window, not on the field the dialog wants typed into)."""
     win.deiconify()
     win.lift()
-    win.after(40, lambda: _grab(win))
+    after_for(win, 40, lambda: _grab_soon(win, 8, focus))
 
 
-def _grab(win):
+def _grab_soon(win, tries, focus=None):
+    """Modal once the window is on screen: a first draw that is slow must not leave the dialog non-modal."""
+    try:
+        if not win.winfo_exists():
+            return
+        if win.winfo_viewable() and _grab(win, focus):
+            return
+    except tk.TclError:
+        return
+    if tries > 1:
+        after_for(win, 100, lambda: _grab_soon(win, tries - 1, focus))
+
+
+def _grab(win, focus=None):
     try:
         win.focus_force()
         win.grab_set()
+        if focus is not None:
+            focus.focus_set()
+        return True
     except tk.TclError:
-        pass
+        return False
 
 
 def win11_popup_style(top, border):
@@ -538,11 +633,14 @@ class PopupMenu:
 
     current = None
     _roots = set()
+    _click_bound = False
 
     def __init__(self, root, entries, x, y, owner=None, min_width=0, flip_y=None, on_close=None, on_side=None,
                  initial=-1, font_size=10):
         PopupMenu.close_current()
         self.root, self.owner, self.on_close, self.on_side = root, owner, on_close, on_side
+        self._jobs = set()
+        self.view = None
         self._install(root)
         c = self.colors()
         self.c = c
@@ -587,11 +685,15 @@ class PopupMenu:
 
         top.update_idletasks()
         w, h = top.winfo_reqwidth(), top.winfo_reqheight()
-        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-        if y + h > sh - 40 and flip_y is not None and flip_y - h > 8:
+        # the screen the click is on (winfo_screenwidth is only the main one), without the taskbar
+        left, top_edge, right, bottom = work_area(root, (x, y))
+        if y + h > bottom - 8 and flip_y is not None and flip_y - h > top_edge + 8:
             y = flip_y - h
-        y = max(8, min(y, sh - h - 40))
-        x = max(0, min(x, sw - w - 4))
+        room = bottom - top_edge - 16
+        if h > room:  # taller than the screen: scroll instead of running off it
+            h = self._scrolling(room, h)
+        y = max(top_edge + 8, min(y, bottom - h - 8))
+        x = max(left, min(x, right - w - 4))
         top.geometry(f"+{x}+{y}")
         top.deiconify()
         top.lift()
@@ -607,11 +709,53 @@ class PopupMenu:
         body.focus_force()
         PopupMenu.current = self
         # the menu itself has the keyboard focus, so it notices when that goes elsewhere
-        body.bind("<FocusOut>", lambda ev: top.after(60, self._check_own_focus))
+        body.bind("<FocusOut>", lambda ev: self._after(60, self._check_own_focus))
         self._was_in_front = False
-        top.after(150, self._watch)
+        self._after(150, self._watch)
         if initial >= 0:
             self.set_active(initial)
+
+    def _after(self, ms, fn):
+        """A timer of the menu's window; close() cancels what is still waiting."""
+        job = None
+
+        def run():
+            self._jobs.discard(job)
+            fn()
+        job = self.top.after(ms, run)
+        self._jobs.add(job)
+
+    def _scrolling(self, room, h):
+        """The menu is taller than `room`: show `room` of it, the wheel and the arrow keys move the rest into view.
+        Returns the new height of the window."""
+        top, body = self.top, self.body
+        outer = h - body.winfo_reqheight()
+        body_h, body_w = body.winfo_reqheight(), body.winfo_reqwidth()
+        body.pack_forget()
+        view = self.view = tk.Canvas(top, bg=self.c["bg"], highlightthickness=0, bd=0, width=body_w,
+                                     height=room - outer - 2)
+        self._body_h = body_h
+        view.pack(padx=1, pady=1)
+        view.create_window(0, 0, window=body, anchor="nw")
+        body.lift(view)
+        view.configure(scrollregion=(0, 0, body_w, body_h))
+        top.bind("<MouseWheel>", lambda ev: view.yview_scroll(-1 if ev.delta > 0 else 1, "units") or "break")
+        view.configure(yscrollincrement=max(1, body_h // max(1, len(self.rows))))
+        top.update_idletasks()
+        return top.winfo_reqheight()
+
+    def _show_row(self, k):
+        view = getattr(self, "view", None)
+        if view is None:
+            return
+        row = self.rows[k][0]
+        y0, y1 = row.winfo_y(), row.winfo_y() + row.winfo_height()
+        top, bottom = view.canvasy(0), view.canvasy(view.winfo_height())
+        total = max(1, self._body_h)
+        if y0 < top:
+            view.yview_moveto(y0 / total)
+        elif y1 > bottom:
+            view.yview_moveto((y1 - view.winfo_height()) / total)
 
     @staticmethod
     def colors():
@@ -626,9 +770,18 @@ class PopupMenu:
         if root in cls._roots:
             return
         cls._roots.add(root)
-        root.bind_all("<Button-1>", cls._global_click, add="+")
+        if not cls._click_bound:  # bind_all is for the whole application: once, not once per window
+            cls._click_bound = True  # through the main window: it outlives the dialogs (a destroyed widget takes its commands along)
+            (getattr(tk, "_default_root", None) or root).bind_all("<Button-1>", cls._global_click, add="+")
         root.bind("<Configure>", lambda e: e.widget is root and cls.close_current(), add="+")
-        root.bind("<FocusOut>", lambda e: root.after(80, cls._check_focus), add="+")
+        root.bind("<FocusOut>", lambda e: after_for(root, 80, cls._check_focus), add="+")
+        release_on_destroy(root)
+
+    @classmethod
+    def forget_root(cls, root):
+        cls._roots.discard(root)
+        if cls.current is not None and cls.current.root is root:
+            cls.close_current()
 
     @classmethod
     def close_current(cls):
@@ -641,8 +794,9 @@ class PopupMenu:
         if p is None:
             return
         w = str(event.widget)
-        if w.startswith(str(p.top)) or (p.owner is not None and w.startswith(str(p.owner))):
-            return
+        for mine in (p.top, p.owner):  # the window itself or inside it: ".!toplevel2" is not inside ".!toplevel"
+            if mine is not None and (w == str(mine) or w.startswith(str(mine) + ".")):
+                return
         p.close()
 
     @classmethod
@@ -664,7 +818,7 @@ class PopupMenu:
             focused = self.root.focus_get()
         except (KeyError, tk.TclError):
             focused = None
-        if focused is None or not str(focused).startswith(str(self.top)):
+        if focused is None or not (str(focused) == str(self.top) or str(focused).startswith(str(self.top) + ".")):
             self.close()
 
     def _watch(self):
@@ -676,10 +830,12 @@ class PopupMenu:
             self.close()
             return
         self._was_in_front = self._was_in_front or front
-        self.top.after(150, self._watch)
+        self._after(150, self._watch)
 
     def set_active(self, k):
         self.active = k
+        if 0 <= k < len(self.rows):
+            self._show_row(k)
         for j, (row, labels, _e, enabled) in enumerate(self.rows):
             bg = self.c["hover"] if j == k and enabled else self.c["bg"]
             row.configure(bg=bg)
@@ -714,6 +870,12 @@ class PopupMenu:
     def close(self):
         if PopupMenu.current is self:
             PopupMenu.current = None
+        for job in list(self._jobs):
+            try:
+                self.top.after_cancel(job)
+            except (tk.TclError, ValueError):
+                pass
+        self._jobs.clear()
         try:
             self.top.destroy()
         except tk.TclError:
@@ -1123,6 +1285,29 @@ class ChoiceDialog(ctk.CTkToplevel):
 
 
 # ---- thumbnails ------------------------------------------------------------------------
+def _is_web(url):
+    return isinstance(url, str) and url[:8].lower().startswith(("http://", "https://"))
+
+
+class _WebOnlyRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_web(newurl):  # never on to ftp: or file:
+            raise urllib.error.URLError("redirect to a non-web address")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _web_only_opener():
+    """An opener that speaks http and https only (urlopen also opens file: and ftp: addresses)."""
+    opener = urllib.request.OpenerDirector()
+    for h in (urllib.request.ProxyHandler(), urllib.request.HTTPHandler(), urllib.request.HTTPSHandler(),
+              urllib.request.HTTPDefaultErrorHandler(), _WebOnlyRedirects(), urllib.request.HTTPErrorProcessor()):
+        opener.add_handler(h)
+    return opener
+
+
+_WEB_ONLY = _web_only_opener()
+
+
 class ThumbLoader:
     """Background thumbnail fetcher that keeps the UI responsive with long lists.
 
@@ -1141,23 +1326,42 @@ class ThumbLoader:
         self.cache = OrderedDict()
         self.cache_size = cache_size
         self.stopped = False
+        self.failed = {}  # key -> when it may be tried again (a failed load is not repeated at every redraw)
+        self.local_keys = set()  # keys of images the app itself chose (a file picked by the user)
         for i in range(workers):
             threading.Thread(target=self._work, name=f"thumb{i}", daemon=True).start()
 
-    def request(self, url, px_size, callback, radius=8, wanted=None):
-        """callback(PIL image of px_size) on the UI thread. Returns True if it was answered from cache."""
+    RETRY_AFTER = 120  # seconds before a failed thumbnail is fetched again
+    MAX_BYTES = 8 * 1024 * 1024  # of one downloaded image
+    MAX_SECONDS = 25  # for one download, however slowly it trickles
+
+    def request(self, url, px_size, callback, radius=8, wanted=None, local=False):
+        """callback(PIL image of px_size) on the UI thread. Returns True if it was answered from cache.
+
+        url: an http(s) address. A file on this PC is loaded only with local=True, for a picture the app itself
+        chose (the user's custom thumbnail): the text of a web page is never allowed to name a file."""
         if not url:
             return False
         key = (url, px_size, radius)
+        if not _is_web(url) and not (local and os.path.isabs(url)):
+            return False
         with self.cond:
+            retry = self.failed.get(key)
+            if retry is not None:
+                if time.monotonic() < retry:
+                    return False
+                del self.failed[key]
             img = self.cache.get(key)
             if img is not None:
                 self.cache.move_to_end(key)
-            elif key in self.pending:
-                self.pending[key].append((callback, wanted))
+            elif key in self.pending:  # on its way already: no second load, and the redraws don't pile up callbacks
+                if len(self.pending[key]) < 16:
+                    self.pending[key].append((callback, wanted))
                 return False
             else:
                 self.pending[key] = [(callback, wanted)]
+                if local:
+                    self.local_keys.add(key)
                 self.stack.append(key)
                 self.cond.notify()
                 return False
@@ -1180,21 +1384,44 @@ class ThumbLoader:
                 if not still:
                     del self.pending[key]
                     continue
-            img = self._load(*key)
+            img = self._load(*key, local=key in self.local_keys)
             with self.cond:
                 waiters = self.pending.pop(key, [])
+                self.local_keys.discard(key)
                 if img is not None:
                     self.cache[key] = img
                     while len(self.cache) > self.cache_size:
                         self.cache.popitem(last=False)
+                else:
+                    now = time.monotonic()
+                    if len(self.failed) > 2000:
+                        self.failed = {k: t for k, t in self.failed.items() if t > now}
+                    self.failed[key] = now + self.RETRY_AFTER
             if img is not None and waiters:
                 self.call_soon(lambda w=waiters, i=img: [cb(i) for cb, _ in w])
 
     @staticmethod
-    def _load(url, px_size, radius):
+    def _download(url, limit, seconds):
+        """The bytes at an http(s) address (redirects too): at most `limit` of them, in at most `seconds`."""
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with _WEB_ONLY.open(req, timeout=15) as r:
+            if int(r.headers.get("Content-Length") or 0) > limit:
+                raise ValueError("too big")
+            end, chunks, size = time.monotonic() + seconds, [], 0
+            while True:
+                chunk = r.read(65536)
+                if not chunk:
+                    return b"".join(chunks)
+                size += len(chunk)
+                if size > limit or time.monotonic() > end:
+                    raise ValueError("too big or too slow")
+                chunks.append(chunk)
+
+    @staticmethod
+    def _load(url, px_size, radius, local=False):
         try:
             w, h = px_size
-            if os.path.isabs(url):  # an own image, shown whole
+            if local:  # an own image, shown whole
                 with Image.open(url) as src:
                     src.draft("RGB", (w * 2, h * 2))
                     im = ImageOps.exif_transpose(src).convert("RGBA")
@@ -1202,11 +1429,11 @@ class ThumbLoader:
                 back = Image.new("RGBA", (w, h), (12, 13, 18, 255))
                 back.alpha_composite(im, ((w - im.width) // 2, (h - im.height) // 2))
                 im = back.convert("RGB")
-            else:
-                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-                with urllib.request.urlopen(req, timeout=15) as r:
-                    data = r.read()
+            elif _is_web(url):
+                data = ThumbLoader._download(url, ThumbLoader.MAX_BYTES, ThumbLoader.MAX_SECONDS)
                 im = Image.open(io.BytesIO(data)).convert("RGB")
+            else:
+                return None
             src_ratio, dst_ratio = im.width / im.height, w / h  # cover-crop to the target aspect ratio
             if src_ratio > dst_ratio:
                 nw = int(im.height * dst_ratio)
@@ -1227,6 +1454,8 @@ class ThumbLoader:
         with self.cond:
             for key in [k for k in self.cache if k[0] == url]:
                 del self.cache[key]
+            for key in [k for k in self.failed if k[0] == url]:
+                del self.failed[key]
 
     def shutdown(self):
         with self.cond:

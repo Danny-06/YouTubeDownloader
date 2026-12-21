@@ -56,9 +56,58 @@ def setup():
             except OSError:
                 pass
     if os.path.isfile(path) and is_valid(path):
-        sys.path.insert(0, path)
+        sys.path.insert(0, _own_copy(path))
         return path
     return None
+
+
+def run_dir():
+    return os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "YouTubeDownloader", "yt-dlp-in-use")
+
+
+def _alive(pid):
+    if sys.platform != "win32":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+
+    k = ctypes.windll.kernel32
+    k.OpenProcess.restype = ctypes.c_void_p
+    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    try:
+        code = ctypes.c_ulong()
+        return bool(k.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+    finally:
+        k.CloseHandle(ctypes.c_void_p(h))
+
+
+def _own_copy(path):
+    """A copy of the yt-dlp file for this run, which is what gets imported. Python reads a zip's table once and
+    later imports trust it: when another window (or Update yt-dlp in it) replaced the shared file meanwhile, this one
+    would fail on its next import. Copies of copies that ended are removed; the shared file when copying fails."""
+    folder = run_dir()
+    try:
+        os.makedirs(folder, exist_ok=True)
+        for name in os.listdir(folder):
+            pid = name.split(".")[0]
+            if pid.isdigit() and int(pid) != os.getpid() and not _alive(int(pid)):
+                try:
+                    os.remove(os.path.join(folder, name))
+                except OSError:
+                    pass
+        own = os.path.join(folder, f"{os.getpid()}.zip")
+        import shutil
+
+        shutil.copyfile(path, own + ".part")
+        os.replace(own + ".part", own)
+        return own if is_valid(own) else path
+    except OSError:
+        return path
 
 
 def needed():
@@ -128,6 +177,7 @@ def restart(*args):
 
 def first_run_window():
     """The exe was started without the yt-dlp file: offer to download it. Returns True when it's there."""
+    import queue
     import threading
     import tkinter as tk
 
@@ -167,13 +217,30 @@ def first_run_window():
         status.pack(fill="x", padx=24)
         status.configure(text="Downloading the latest yt-dlp from GitHub…", text_color=("gray20", "gray80"))
 
+        # (the worker only puts what happened in a queue: Tk may only be called from its own thread)
+        events = queue.Queue()
+
         def work():
             try:
-                download(zip_path(), lambda f: root.after(0, bar.set, f))
-                root.after(0, finish, None)
+                download(zip_path(), lambda f: events.put((bar.set, f)))
+                events.put((finish, None))
             except Exception as ex:
-                root.after(0, finish, f"Couldn't download it: {ex}")
+                events.put((finish, f"Couldn't download it: {ex}"))
+
+        def poll():
+            try:
+                while True:
+                    fn, arg = events.get_nowait()
+                    fn(arg)
+                    if fn is finish:
+                        return
+            except queue.Empty:
+                pass
+            except tk.TclError:
+                return
+            root.after(50, poll)
         threading.Thread(target=work, daemon=True).start()
+        root.after(50, poll)
 
     go = ctk.CTkButton(row, text="Download yt-dlp", command=start, width=150)
     go.pack(side="right")

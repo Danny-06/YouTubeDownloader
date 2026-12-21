@@ -246,11 +246,69 @@ def block_reason(err):
             # ("rate-limit reached or login required": Instagram says that for posts that need a login too)
             return f"{site} is limiting requests for now"
         return ""
+    other = _error_extractor(msg)
+    if other and not other.startswith("youtube"):  # a site not listed in sites.py: never YouTube's words
+        if re.search(r"HTTP Error 429|too many requests|try again later|limiting requests|rate.?limit", msg, re.I):
+            name = "The site" if other == "generic" else other.capitalize()
+            return f"{name} is limiting requests for now"
+        return ""
     if re.search(r"confirm\s+you\W?(?:re| are)\s+not\s+a\s+bot", msg, re.I):
         return "YouTube wants to confirm you're not a bot"
     if re.search(r"try again later|rate-limited by YouTube|HTTP Error 429", msg, re.I):
         return "YouTube is limiting requests for now"
     return ""
+
+
+def clean_text(s):
+    """Text without half characters: an emoji cut in two (a Backspace in Tk's name box removes one half, some
+    sites' titles end in one) can't be written as UTF-8, so a file with it in can't be saved. Whole pairs are
+    joined again, halves left over are dropped."""
+    if not isinstance(s, str) or not re.search(r"[\ud800-\udfff]", s):
+        return s
+    s = s.encode("utf-16", "surrogatepass").decode("utf-16", "surrogatepass")
+    return re.sub(r"[\ud800-\udfff]", "", s)
+
+
+def is_transient(err):
+    """Whether a failed read is about the connection or the site's server for now (no internet, a timeout, HTTP
+    5xx), not about the video: it can be read again later."""
+    msg = str(err)
+    return bool(re.search(
+        r"getaddrinfo|Name or service not known|No address associated|nodename nor servname|timed? ?out|"
+        r"Temporary failure|Connection (?:refused|reset|aborted)|Remote end closed|RemoteDisconnected|"
+        r"No route to host|Network is unreachable|WinError 100(?:5[0-9]|6[0-5])|WinError 11001|"
+        r"HTTP Error 5\d\d|SSL: |EOF occurred in violation|Unable to connect|Failed to establish|"
+        r"IncompleteRead|ConnectionError|TransportError", msg, re.I))
+
+
+# "[name]" tags yt-dlp puts in front of messages that aren't an extractor's (a site's) name
+_TOOL_TAGS = {"download", "info", "merger", "ffmpeg", "hlsnative", "dashsegments", "http", "hls", "fixupm3u8",
+              "fixupm4a", "fixupstretched", "fixupduplicatemoov", "extractaudio", "videoconvertor", "videoremuxer",
+              "metadata", "embedthumbnail", "thumbnailsconvertor", "movefiles", "debug", "cookies"}
+
+
+def _error_extractor(msg):
+    """The yt-dlp extractor an error is from, lower case ('vimeo', 'generic', 'youtube:tab'), or ''."""
+    for tag in re.findall(r"\[([\w:.-]+)\]", msg or ""):
+        tag = tag.lower()
+        if tag.split(":")[0] not in _TOOL_TAGS and not re.fullmatch(r"[\d.:-]+", tag):
+            return tag.split(":")[0] if not tag.startswith("youtube") else tag
+    return ""
+
+
+def limit_key(url):
+    """Which site a download of this link asks, for "that site is limiting requests": the site's key, 'youtube'
+    for Spotify tracks (found and downloaded on YouTube), else the link's host."""
+    key = site_of(url)
+    if key == "spotify":
+        return "youtube"
+    if key:
+        return key
+    try:
+        host = urllib.parse.urlsplit(split_part(url)[0] if isinstance(url, str) else "").hostname or ""
+    except ValueError:
+        host = ""
+    return host[4:] if host.startswith("www.") else host
 
 
 class SilentLogger:
@@ -301,7 +359,8 @@ def classify_link(url):
             return "playlist"
     if site_of(url) == "spotify":
         kind = spotify.parse(url)[0]
-        return "video" if kind == "track" else "playlist" if kind else "other"
+        # (a podcast gets a card that says it can't be downloaded; a share link is opened when it's read)
+        return "video" if kind in ("track",) + spotify.PODCAST else "playlist" if kind else "other"
     if site_of(url):  # another listed site: yt-dlp's extractor says whether it's a list (a channel, a set, a model…)
         ie = sites.extractor_of(url)
         kind = getattr(ie, "_RETURN_TYPE", None) if ie else None
@@ -511,6 +570,7 @@ class Playlist:
     title: str
     channel: str
     entries: list = field(default_factory=list)
+    note: str = ""  # what the list is missing, to tell the user ('' when it's complete as far as known)
 
     @property
     def available(self):
@@ -582,8 +642,9 @@ def fetch_playlist(url):
             entries.append(Entry(i, "", "", "Unreadable entry", unavailable="Unavailable"))
             continue
         vid = str(e.get("id") or "")
-        youtube = (e.get("ie_key") or e.get("extractor_key") or "Youtube").startswith("Youtube") and \
-            site_of(e.get("url") or "https://www.youtube.com/") == "youtube"
+        ie_link = e.get("url") or "https://www.youtube.com/"
+        youtube = (e.get("ie_key") or e.get("extractor_key") or "Youtube").startswith("Youtube") and (
+            site_of(ie_link) == "youtube" or not re.match(r"https?://", ie_link))  # (older yt-dlp: a bare video id)
         link = e.get("url") or e.get("webpage_url") or (f"https://www.youtube.com/watch?v={vid}" if vid and youtube
                                                         else "")
         if link and not re.match(r"https?://", link) and youtube:
@@ -647,14 +708,17 @@ def parse_key(text):
     if os.path.isfile(text):
         with open(text, "rb") as f:
             data = f.read(200)
-        if len(data) in (16, 24, 32):
+        if len(data) == 16:  # the key itself, as HLS servers give it out
             return data.hex()
-        text = data.decode("ascii", "replace").strip()
+        # else hex text (32 hex digits, with or without a line break; a UTF-16 file from Notepad too)
+        for enc in ("utf-16",) if data[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig",):
+            text = data.decode(enc, "replace").strip()
+    text = re.sub(r"[\s:]", "", text)  # (written as "01 23 45…" or "01:23:45…")
     hexed = text[2:] if text.lower().startswith("0x") else text
     if not re.fullmatch(r"[0-9a-fA-F]+", hexed or "-"):
         raise ValueError("The key must be hex (like 0123456789abcdef0123456789abcdef) or a .key file.")
-    if len(hexed) not in (32, 48, 64):
-        raise ValueError(f"The key has {len(hexed) // 2} bytes; AES-128 keys have 16 (32 hex digits).")
+    if len(hexed) != 32:
+        raise ValueError(f"The key has {len(hexed) / 2:g} bytes; AES-128 keys have 16 (32 hex digits).")
     return hexed.lower()
 
 
@@ -1001,9 +1065,12 @@ def _ytmusic_row(r):
 def _read_spotify(url, cancelled=None):
     """A Spotify track: Spotify's details, the YouTube upload that is that recording (searched for, then read in
     YouTube's lane), and the two merged (spotify.merge)."""
-    kind, tid = spotify.parse(url)
+    link = spotify.resolve(url)  # (a spotify.link share link: where it leads)
+    kind, tid = spotify.parse(link)
+    if kind in spotify.PODCAST:
+        raise RuntimeError(spotify.PODCAST_ERROR)
     if kind != "track":
-        raise IsPlaylist(url)
+        raise IsPlaylist(link)
     t = spotify.track(tid)
     who = ", ".join(t["artists"])
     tried, last, seen = set(), None, {}
@@ -1052,12 +1119,14 @@ def _spotify_playlist(url):
     entries = []
     for i, t in enumerate(c["tracks"], 1):
         who = ", ".join(t["artists"])
+        # (no YouTube thumbnail from a Spotify id: the track's or the list's Spotify picture)
         entries.append(Entry(index=i, video_id=t["id"], url=spotify.track_url(t["id"]),
                              title=f"{who} - {t['title']}" if who and t["title"] else t["title"] or "Unknown track",
                              channel=who, duration=t["duration"] or 0,
-                             unavailable="" if t.get("playable", True) else "Not available"))
+                             unavailable="" if t.get("playable", True) else "Not available",
+                             thumb=t.get("cover") or c.get("cover") or "", youtube=False))
     title = c["title"] + (" (popular tracks)" if c["kind"] == "artist" else "")
-    return Playlist(title, c["owner"] if c["kind"] != "artist" else c["title"], entries)
+    return Playlist(title, c["owner"] if c["kind"] != "artist" else c["title"], entries, note=c.get("note") or "")
 
 
 def _read_now(url):
@@ -1065,7 +1134,8 @@ def _read_now(url):
     base, part = split_part(url)
     social = site_of(base) in SOCIAL
     signin = login_options(base)
-    opts = dict(base_options(), skip_download=True, noplaylist=True, **signin)
+    # (writesubtitles: some sites' extractors only look for subtitles when asked; nothing is written by a read)
+    opts = dict(base_options(), skip_download=True, noplaylist=True, writesubtitles=True, **signin)
     opts.update(_stream_ydl_options(base))  # (a stream link's key and Referer)
     if part:
         opts.update(noplaylist=False, playlist_items=str(part))
@@ -1082,6 +1152,11 @@ def _read_now(url):
             except Exception:
                 raise ex  # (private: what's wrong is the sign-in, and the message says so)
             signin_refused.add(site_of(base))
+        if signin and str(info.get("extractor_key") or info.get("ie_key") or "").startswith("Youtube"):
+            # the site handed the link over to YouTube (an embedded video): read again without the sign-in, which
+            # is never used for YouTube
+            with new_ydl({k: v for k, v in opts.items() if k not in signin}) as plain:
+                info = plain.extract_info(base, download=False)
         if info.get("_type") == "playlist":
             entries = [e for e in info.get("entries") or [] if e]
             if not social:
@@ -1181,15 +1256,18 @@ def is_portrait(raw):
 
 def video_info(info, url):
     formats = info.get("formats") or []
-    heights = sorted({short_side(f) for f in formats if f.get("vcodec") not in (None, "none") and short_side(f)},
-                     reverse=True)
+    # (a format with a height has a picture, also when the site doesn't name its codec: XVideos', XNXX's and
+    # Rule34Video's HLS formats come with vcodec None)
+    heights = sorted({short_side(f) for f in formats if f.get("vcodec") != "none" and short_side(f)}, reverse=True)
     vid = info.get("id") or ""
     return VideoInfo(
         video_id=vid,
-        url=info.get("webpage_url") or url,
-        title=info.get("title") or vid,
-        channel=(info.get("artist") if info.get("spotify_url") else None) or info.get("channel")
-        or info.get("uploader") or "",
+        # a Spotify track keeps its Spotify link: reading that gives the merged read (Spotify's title, album, cover
+        # and tags); the YouTube link would download the plain upload
+        url=info.get("spotify_url") or info.get("webpage_url") or url,
+        title=clean_text(info.get("title")) or vid,
+        channel=clean_text((info.get("artist") if info.get("spotify_url") else None) or info.get("channel")
+                           or info.get("uploader") or ""),
         duration=info.get("duration") or 0,
         heights=heights,
         audio_tracks=_audio_tracks(formats),
@@ -1204,7 +1282,7 @@ def video_info(info, url):
 @dataclass
 class Settings:
     mode: str = "Video + audio"
-    quality: str = "Best"  # "Best" or "1080p"… for video; AUDIO_QUALITIES for audio only
+    quality: str = "Best"  # the video's: "Best" or "1080p"… (audio only: audio_quality)
     video_format: str = "MP4 · H.264"
     audio_format: str = "MP3"
     audio_quality: str = "Best"
@@ -1239,8 +1317,10 @@ class Settings:
             if d.get(k) in allowed:
                 setattr(s, k, d[k])
         q = d.get("quality")
-        if isinstance(q, str) and (q in ("Best",) + AUDIO_QUALITIES or re.fullmatch(r"[1-9]\d{1,4}p", q)):
+        if isinstance(q, str) and (q == "Best" or re.fullmatch(r"[1-9]\d{1,4}p", q)):
             s.quality = q
+        elif q in AUDIO_QUALITIES and "audio_quality" not in d:  # (older files kept the audio quality here)
+            s.audio_quality = q
         for k in ("tags", "chapters", "subs_embed", "subs_file"):
             if isinstance(d.get(k), bool):
                 setattr(s, k, d[k])
@@ -1632,6 +1712,11 @@ def run_ffmpeg(args, length=None, progress=None, cancelled=None):
     flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
     proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags, text=True,
                             encoding="utf-8", errors="replace")
+    # ffmpeg's messages are read all along (a damaged file gives thousands of them: an unread pipe fills up and
+    # ffmpeg stops until it's read); only the last ones are kept for the error
+    tail = deque(maxlen=20)
+    reader = threading.Thread(target=lambda: tail.extend(proc.stderr), daemon=True)
+    reader.start()
     try:
         for line in proc.stdout:
             if cancelled and cancelled():
@@ -1642,13 +1727,14 @@ def run_ffmpeg(args, length=None, progress=None, cancelled=None):
                     progress(min(1.0, int(line.split("=", 1)[1]) / 1e6 / length))
                 except ValueError:
                     pass
-        err = proc.stderr.read()
         proc.wait()
     finally:
         if proc.poll() is None:
             proc.kill()
+    reader.join(5)
     if proc.returncode != 0:
-        raise RuntimeError((err.strip().splitlines() or ["ffmpeg error"])[-1])
+        lines = [x.strip() for x in tail if x.strip()]
+        raise RuntimeError(lines[-1] if lines else "ffmpeg error")
 
 
 def media_duration(path):
@@ -1834,7 +1920,8 @@ def trim_sound_before_picture(path):
 def build_options(s, outdir, filename, cut=None, vp9_conversion=False, portrait=False):
     opts = base_options()
     opts.update({
-        "outtmpl": os.path.join(outdir, filename + ".%(ext)s"),
+        # (a % in the folder's name is written %% so yt-dlp doesn't read it as part of the template)
+        "outtmpl": os.path.join(outdir.replace("%", "%%"), filename.replace("%", "%%") + ".%(ext)s"),
         "noplaylist": True,
         "overwrites": False,
         "continuedl": True,
@@ -1976,6 +2063,19 @@ class SourceTagsPP(PostProcessor):
             f.update_to_v23()
         save_id3_keeping_chapter_order(f, version)
 
+    def _vorbis(self, path):
+        import mutagen
+
+        f = mutagen.File(path)
+        comment = source_comment(self.tags)
+        rest = [d for d in f.get("description", []) if d != comment]
+        f["comment"] = [comment]
+        if rest:
+            f["description"] = rest
+        elif "description" in f:
+            del f["description"]
+        f.save()
+
 
 def save_id3_keeping_chapter_order(f, version):
     """mutagen writes the frames sorted by size, which shuffles the chapters (CHAP frames); ffmpeg and some players
@@ -2004,9 +2104,12 @@ def save_id3_keeping_chapter_order(f, version):
 
 
 def subtitle_languages(raw):
-    """[(code, name)] of the subtitles the creator uploaded (YouTube's automatic ones are never taken)."""
+    """[(code, name)] of the subtitles the creator uploaded (YouTube's automatic ones are never taken). Chat
+    replays and Niconico's comments are no subtitles: they're left out."""
     return [(code, (entries[0].get("name") if entries else None) or code)
-            for code, entries in (raw.get("subtitles") or {}).items() if code != "live_chat"]
+            for code, entries in (raw.get("subtitles") or {}).items()
+            if code not in ("live_chat", "danmaku") and not (code == "comments" and all(
+                (e.get("ext") or "") == "json" for e in entries or []))]
 
 
 def pick_subtitles(s, codes):
@@ -2195,19 +2298,6 @@ class FlacChaptersPP(PostProcessor):
             self.report_warning(f"Couldn't write the chapters: {ex}")
         return [], info
 
-    def _vorbis(self, path):
-        import mutagen
-
-        f = mutagen.File(path)
-        comment = source_comment(self.tags)
-        rest = [d for d in f.get("description", []) if d != comment]
-        f["comment"] = [comment]
-        if rest:
-            f["description"] = rest
-        elif "description" in f:
-            del f["description"]
-        f.save()
-
 
 def wants_cover(s):
     return (s.mode == "Audio only" and (s.cover != "Off" or bool(s.thumb))
@@ -2393,6 +2483,7 @@ def remove_work_dir(outdir, key):
 
 
 PROCESSING_MARK = ".processing"
+STREAMS_MARK = ".streams"  # which streams the work folder's download is of (see fetch)
 
 
 @dataclass
@@ -2428,11 +2519,28 @@ def fetch(url, s, outdir, key, progress_hook=None, pp_hook=None, cut=None, cance
         check_image(s.thumb)  # rather now than after the download
     raw = read_raw(url, cancelled)  # before anything is created on disk
     s = s.copy()
-    s.subs_langs = pick_subtitles(s, (raw.get("subtitles") or {}).keys()) if wants_subs(s) else []
+    has = (raw.get("subtitles") or {}).keys()
+    gone = [c for c in s.subs_langs or [] if c not in has] if wants_subs(s) else []  # (chosen, not there any more)
+    s.subs_langs = pick_subtitles(s, has) if wants_subs(s) else []
     if os.path.exists(os.path.join(outdir, f".ytdl-{key}", PROCESSING_MARK)):
         # finish() was stopped half-way: the file may be cut already, so start over rather than cut it again
         remove_work_dir(outdir, key)
+    # what decides which streams are downloaded: when Retry comes with other choices (quality, mode, format, audio
+    # language, a new key), what an earlier try left is of other streams and must not be continued or reused
+    wanted = json.dumps([raw.get("id"), s.mode, build_options(s, outdir, "media").get("format"),
+                         _stream_ydl_options(url)], sort_keys=True, default=str)
+    mark = os.path.join(outdir, f".ytdl-{key}", STREAMS_MARK)
+    if os.path.isdir(os.path.dirname(mark)):
+        try:
+            with open(mark, encoding="utf-8") as fh:
+                before = fh.read()
+        except OSError:
+            before = None  # (a folder left by an older version: kept, as that version would)
+        if before is not None and before != wanted:
+            remove_work_dir(outdir, key)
     tmp = work_dir(outdir, key)
+    with open(os.path.join(tmp, STREAMS_MARK), "w", encoding="utf-8") as fh:
+        fh.write(wanted)
     convert = needs_vp9_conversion(raw, s)
     args = (s, tmp, progress_hook, pp_hook, cut, None, cancelled, convert)
     try:
@@ -2465,7 +2573,8 @@ def fetch(url, s, outdir, key, progress_hook=None, pp_hook=None, cut=None, cance
         if better:
             raise RuntimeError(better) from ex
         raise
-    return Fetched(url, s, outdir, key, cut, convert, info)
+    return Fetched(url, s, outdir, key, cut, convert, info,
+                   [f"{c}: the video doesn't have these subtitles any more" for c in gone])
 
 
 def finish(f, filename, pp_hook=None, cut_progress=None, cancelled=None):
@@ -2494,7 +2603,7 @@ def finish(f, filename, pp_hook=None, cut_progress=None, cancelled=None):
         base, n = f"{filename} ({n})", n + 1
     target = os.path.join(f.outdir, f"{base}.{ext}")
     os.replace(produced, target)
-    f.notes = list((info or {}).get("_subs_notes") or [])
+    f.notes = list(f.notes or []) + list((info or {}).get("_subs_notes") or [])
     for (lang, sub), end in zip(sub_files, ends[1:]):
         os.replace(sub, os.path.join(f.outdir, f"{base}.{end}"))
     remove_work_dir(f.outdir, f.key)

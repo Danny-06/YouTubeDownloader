@@ -467,6 +467,114 @@ def spotify():
                                             "https://i.scdn.co/c"), "spotify merge")
 
 
+def review_fixes(workdir):
+    """Bugs found in the December 2026 review: each case is the input that went wrong."""
+    import subprocess
+
+    from ytdown import queue_store as Q
+    from ytdown import spotify as S
+    from ytdown import ui
+    from ytdown.queue_view import Item
+
+    # half an emoji (Backspace next to one in Tk's name box) made queue.json unwritable
+    eq(E.clean_text("Summer mix \udced\udca0\udcbc"), "Summer mix ", "clean_text drops a cut emoji")
+    eq(E.clean_text("Party \ud83c\udf34"), "Party \U0001f334", "clean_text joins a whole pair")
+    eq(E.clean_text("plain"), "plain", "clean_text plain")
+    it = Item("https://www.youtube.com/watch?v=abcdefghijk", "Summer mix \ud83d")
+    it.status, it.filename, it.settings = "ready", "Summer mix \udced\udca0", E.Settings()
+    store = Q.QueueStore(os.path.join(workdir, "store"))
+    try:
+        need(store.save([it]), "queue with half an emoji not saved")
+        back = Q.read_rows(store.path)[1]
+        eq(len(back), 1, "queue with half an emoji read back")
+        eq(Q.from_dict(back[0]).filename, "Summer mix ", "half an emoji left out when read")
+    finally:
+        store.release()
+    # other sites' 429 named as YouTube's, and a run stopped for every site
+    eq(E.block_reason("ERROR: [vimeo] 123: Unable to download JSON metadata: HTTP Error 429: Too Many Requests"),
+       "Vimeo is limiting requests for now", "block_reason vimeo")
+    eq(E.block_reason("ERROR: [generic] x: HTTP Error 429"), "The site is limiting requests for now", "block generic")
+    eq(E.block_reason("ERROR: [download] Got error: HTTP Error 429"), "YouTube is limiting requests for now",
+       "block_reason download tag is not a site")
+    eq(E.block_reason("ERROR: [vimeo] 123: Video unavailable"), "", "block_reason vimeo other error")
+    eq(E.limit_key("https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8"), "youtube", "limit_key spotify")
+    eq(E.limit_key("https://www.youtube.com/watch?v=abcdefghijk"), "youtube", "limit_key youtube")
+    eq(E.limit_key("https://www.vimeo.com/123"), "vimeo.com", "limit_key other site")
+    # a read that failed for the connection made the card Unavailable (and it was dropped)
+    for msg in ("[Errno 11001] getaddrinfo failed", "The read operation timed out", "HTTP Error 503: Service Unavailable",
+                "<urlopen error [WinError 10061] No connection could be made>"):
+        need(E.is_transient(msg), f"is_transient {msg!r}")
+    for msg in ("Video unavailable. This video is private", "HTTP Error 404: Not Found", "Unsupported URL"):
+        need(not E.is_transient(msg), f"not is_transient {msg!r}")
+    # a key file of 32 hex digits without a line break was taken as 32 raw bytes
+    k = "0123456789abcdef0123456789abcdef"
+    for name, data in (("nonl.key", k.encode()), ("crlf.key", (k + "\r\n").encode()),
+                       ("utf16.key", ("\ufeff" + k).encode("utf-16-le")), ("spaced.key", " ".join(
+                           k[i:i + 2] for i in range(0, 32, 2)).encode())):
+        path = os.path.join(workdir, name)
+        with open(path, "wb") as f:
+            f.write(data)
+        eq(E.parse_key(path), k, f"parse_key {name}")
+    for bad in ("ab" * 24, "ab" * 32):  # 24- and 32-byte keys: HLS is AES-128
+        try:
+            E.parse_key(bad)
+            raise C.Fail(f"parse_key took a {len(bad) // 2}-byte key")
+        except ValueError:
+            pass
+    # an audio quality in "quality" (older files) broke the video download
+    s = E.Settings.from_dict({"quality": "192 kbps"})
+    eq((s.quality, s.audio_quality), ("Best", "192 kbps"), "legacy audio quality in quality")
+    eq(ui.pick_quality(s.quality, [1080, 720]), "Best", "pick_quality after legacy value")
+    # % in the save folder was read as part of yt-dlp's template
+    o = E.build_options(E.Settings(), r"C:\x\100%% done", "media")
+    eq(o["outtmpl"], r"C:\x\100%%%% done" + "\\media.%(ext)s", "outtmpl escapes %")
+    # Spotify: cards downloaded as plain YouTube videos, playlist rows with YouTube thumbnails, other link forms
+    raw = S.merge({"id": "vid12345678", "title": "Some upload", "webpage_url": "https://www.youtube.com/watch?v=vid12345678",
+                   "extractor_key": "Youtube"},
+                  {"title": "Song", "artists": ["Artist"]}, "https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8")
+    eq(E.video_info(raw, "https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8").url,
+       "https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8", "spotify card keeps the spotify link")
+    e = E.Entry(1, "4PTG3Z6ehGkBFwjybzWkR8", "https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8", "x",
+                youtube=False)
+    eq(e.thumb_url, None, "spotify entry has no youtube thumbnail")
+    eq(S.parse("https://open.spotify.com/user/someone/playlist/37i9dQZF1DXcBWIGoYBM5M"),
+       ("playlist", "37i9dQZF1DXcBWIGoYBM5M"), "spotify user playlist link")
+    eq(S.parse("https://open.spotify.com/episode/4rOoJ6Egrf8K2IrywzwOMk")[0], "episode", "spotify episode link")
+    eq(E.classify_link("https://open.spotify.com/episode/4rOoJ6Egrf8K2IrywzwOMk"), "video", "podcast gets a card")
+    # pasted text: punctuation after a link, and words that aren't links
+    eq(ui.trim_link("https://youtu.be/abc,"), "https://youtu.be/abc", "trim_link comma")
+    eq(ui.trim_link("https://youtu.be/abc)."), "https://youtu.be/abc", "trim_link bracket and dot")
+    eq(ui.trim_link("https://en.wikipedia.org/wiki/A_(b)"), "https://en.wikipedia.org/wiki/A_(b)",
+       "trim_link keeps its own bracket")
+    # XVideos' / XNXX's HLS formats have heights but no codec name: the card offered only Best
+    fmts = [{"format_id": "mp4-high"}, {"format_id": "hls-360p", "height": 360, "width": 640},
+            {"format_id": "hls-720p", "height": 720, "width": 1280}, {"format_id": "a", "vcodec": "none", "height": 0}]
+    eq(E.video_info({"id": "x", "formats": fmts}, "https://www.xvideos.com/video.x/y").heights, [720, 360],
+       "heights without a codec name")
+    # Niconico's comments are no subtitle language
+    eq(E.subtitle_languages({"subtitles": {"comments": [{"ext": "json"}], "en": [{"ext": "vtt", "name": "English"}]}}),
+       [("en", "English")], "niconico comments left out")
+    # SourceTagsPP never wrote anything (its _vorbis was on another class)
+    ff = E.find_ffmpeg() or "ffmpeg"
+    tags = {"VIDEO_URL": "https://www.youtube.com/watch?v=abcdefghijk", "CHANNEL": "Ch"}
+    import mutagen
+
+    with E.new_ydl({}) as ydl:
+        for ext, codec in (("m4a", "aac"), ("mp3", "libmp3lame"), ("opus", "libopus"), ("flac", "flac")):
+            path = os.path.join(workdir, f"tags.{ext}")
+            subprocess.run([ff, "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                            "sine=frequency=440:duration=1", "-c:a", codec, path], check=True,
+                           creationflags=0x08000000)
+            pp = E.SourceTagsPP(ydl, tags)
+            warnings = []
+            pp.report_warning = warnings.append
+            pp.run({"filepath": path})
+            eq(warnings, [], f"SourceTagsPP {ext} warnings")
+            f = mutagen.File(path)
+            text = str(f.tags)
+            need("abcdefghijk" in text, f"SourceTagsPP {ext}: no source link in the tags")
+
+
 def main():
     workdir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.environ.get("TEMP", "."), "ytd_units")
     r = C.Results(workdir, "units")
@@ -479,6 +587,7 @@ def main():
     r.case("errors", errors)
     r.case("settings", settings)
     r.case("spotify", spotify)
+    r.case("review fixes", review_fixes, workdir)
     r.finish()
 
 

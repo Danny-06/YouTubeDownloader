@@ -117,7 +117,9 @@ GUIDE = [
         "re-encode, so it's quick, but the video starts at the keyframe before your start.",
     ]),
     ("Downloading", [
-        "Download all runs the queue one video at a time. Cancel stops; Retry continues where it stopped.",
+        "Download all runs the queue one video at a time. Cancel stops; Retry continues where it stopped (it "
+        "starts over when the card's quality, mode or format was changed meanwhile, or when it was stopped while "
+        "being processed).",
         "Download on a card (or Download now when you right-click it) downloads just that video, without the "
         "rest of the queue. While other videos are downloading it goes next (right-click: Download next).",
         "The icons on a card's picture show what's saved: film and note (video with sound), film (no sound), a "
@@ -149,8 +151,10 @@ GUIDE = [
         "Help > Update yt-dlp. It's a separate file named yt-dlp next to the app, so you can also replace it "
         "with the newest 'yt-dlp' (platform-independent) file from github.com/yt-dlp/yt-dlp/releases.",
         "\"Sign in to confirm you're not a bot\" means YouTube is limiting this computer for a while, "
-        "usually after many requests. The queue stops by itself then; wait a while before going on. Videos that couldn't be read because of it say "
-        "Not loaded: use Retry on the card, or Retry failed in the Queue menu.",
+        "usually after many requests. That site's videos wait by themselves then (the other sites' go on); wait a "
+        "while before going on. Other sites can be limiting too, and the card says which. Videos that couldn't be "
+        "read because of it, or while the internet was down, say Not loaded: use Retry on the card, or Retry failed "
+        "in the Queue menu.",
         "If some formats are missing, put deno.exe (from deno.com) next to the app; it's used automatically.",
     ]),
     ("Where things are kept", [
@@ -191,13 +195,29 @@ class GuideText(ctk.CTkFrame):
         self.text.configure(state="disabled")
         self.paint()
         self.text.bind("<MouseWheel>", self.wheel)
+        self.text.bind("<Configure>", lambda e: self._follow_scaling(), add="+")
 
     def px(self, n):
         return round(n * self.scale)
 
     def _font(self, size, weight="normal"):
-        self.fonts.append(tkfont.Font(family=T.FAMILY, size=-self.px(size), weight=weight))
-        return self.fonts[-1]
+        f = tkfont.Font(family=T.FAMILY, size=-self.px(size), weight=weight)
+        f._size = size  # (the size in points before scaling, for _follow_scaling)
+        self.fonts.append(f)
+        return f
+
+    def _follow_scaling(self):
+        """Moved to a screen with other display scaling: the text is drawn at the new size, as the window is."""
+        scale = self._get_widget_scaling()
+        if abs(scale - self.scale) < 1e-6:
+            return
+        self.scale = scale
+        for f in self.fonts:
+            f.configure(size=-self.px(f._size))
+        px = self.px
+        self.text.tag_config("title", spacing3=px(8))
+        self.text.tag_config("head", spacing1=px(18), spacing3=px(6))
+        self.text.tag_config("p", spacing2=px(2), spacing3=px(10))
 
     def paint(self):
         self.text.configure(bg=T.pick(T.BG), fg=T.pick(T.TEXT), selectbackground=T.pick(T.ACCENT),

@@ -19,13 +19,15 @@ from .queue_view import Item
 
 PENDING = ("fetching", "ready", "queued", "downloading", "processing", "failed", "cancelled", "blocked")
 STOPPED = "Stopped when the app was closed. Continues where it stopped."
+# (processing stopped half-way can't be continued: the file may be cut or converted in part, see engine.fetch)
+STOPPED_PROCESSING = "Stopped when the app was closed, while it was processed. Retry downloads it again."
 
 
 def to_dict(it):
     status = it.status
     detail = it.detail
     if status in ("downloading", "processing"):
-        status, detail = "cancelled", STOPPED
+        status, detail = "cancelled", STOPPED if status == "downloading" else STOPPED_PROCESSING
     keep = status in ("failed", "cancelled")  # the others start over: ready if the info was read, else to load
     return {
         "uid": it.uid,  # names the folder with the partial download
@@ -38,6 +40,7 @@ def to_dict(it):
         "info": dict(it.info.__dict__) if it.info else None,
         "cut": dict(it.cut.__dict__) if it.cut else None,
         "stream": E.stream_options(it.url) or None,  # a stream link's key, IV, Referer, name
+        "workdir": it.work_outdir or "",  # the folder with its partial download (the save folder may change)
     }
 
 
@@ -45,26 +48,32 @@ def _only(cls, data):
     return {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
 
 
-def from_dict(d):
+def from_dict(d, keep_stream=True):
     """A card from a saved row (queue.json, an imported queue). Every field is checked: a row that isn't a video
-    raises ValueError, a wrong value becomes the default (the file may be damaged, edited, or from another version)."""
+    raises ValueError, a wrong value becomes the default (the file may be damaged, edited, or from another version).
+    keep_stream=False: a stream link's key and Referer are only put on it.stream (the import decides first whether
+    the row is taken: a row skipped as a duplicate mustn't change the card already in the queue)."""
     if not isinstance(d, dict) or not isinstance(d.get("url"), str) or not d["url"].strip():
         raise ValueError("not a video")
 
     def text(k):
-        return d.get(k) if isinstance(d.get(k), str) else ""
+        return E.clean_text(d.get(k)) if isinstance(d.get(k), str) else ""
     it = Item(d["url"].strip(), text("title"), text("channel"), E._number(d.get("duration")), text("video_id"))
     uid = d.get("uid")
     if isinstance(uid, str) and re.fullmatch(r"[\w-]{4,40}", uid):  # it becomes a folder name
         it.uid = uid
     it.filename = text("filename")
+    it.work_outdir = text("workdir")
     it.settings = E.Settings.from_dict(d.get("settings"))
     it.info = E.video_info_from_dict(d.get("info"))
     if it.info is not None and it.info.gif:  # no sound to take (queues from before GIFs were told apart)
         it.settings.mode = "Video only"
     it.cut = E.cut_from_dict(d.get("cut"))
+    it.stream = None
     if isinstance(d.get("stream"), dict):
-        E.set_stream(it.url, {k: str(v) for k, v in d["stream"].items() if isinstance(v, (str, int, float))})
+        it.stream = {k: str(v) for k, v in d["stream"].items() if isinstance(v, (str, int, float))}
+        if keep_stream:
+            E.set_stream(it.url, it.stream)
     if it.info is None:
         it.status = "fetching"
     elif d.get("status") in ("failed", "cancelled"):
@@ -131,7 +140,8 @@ class QueueStore:
         if not self.owner:
             return []
         items, seen, extra = [], set(), []
-        for path in [self.path] + sorted(glob.glob(os.path.join(self.folder, "queue-*.json")), key=os.path.getmtime):
+        others = glob.glob(os.path.join(glob.escape(self.folder), "queue-*.json"))  # ([x] in a profile name)
+        for path in [self.path] + sorted(others, key=os.path.getmtime):
             if not os.path.isfile(path):
                 continue
             try:
@@ -169,7 +179,7 @@ class QueueStore:
         if self.private:
             return True
         rows = [to_dict(it) for it in items if it.status in PENDING]
-        text = json.dumps({"version": 1, "items": rows}, ensure_ascii=False)
+        text = dumps({"version": 1, "items": rows})
         if text == self.last:
             return True
         try:
@@ -182,10 +192,21 @@ class QueueStore:
                 with open(tmp, "w", encoding="utf-8") as f:
                     f.write(text)
                 os.replace(tmp, self.path)  # never a half written file
-        except OSError:
+        except (OSError, ValueError):
             return False
         self.last = text
         return True
 
 
-__all__ = ["QueueStore", "PENDING", "STOPPED", "to_dict", "from_dict", "read_rows"]
+def dumps(data, **kw):
+    """JSON that can always be written as UTF-8: as it reads, unless some text has half a character in it (that is
+    written as an escape then, instead of making the file unwritable)."""
+    text = json.dumps(data, ensure_ascii=False, **kw)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = json.dumps(data, ensure_ascii=True, **kw)
+    return text
+
+
+__all__ = ["QueueStore", "PENDING", "STOPPED", "STOPPED_PROCESSING", "to_dict", "from_dict", "read_rows", "dumps"]

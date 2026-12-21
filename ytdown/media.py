@@ -12,20 +12,26 @@
 """
 
 import ctypes
+import gc
+import hashlib
 import http.client
 import io
 import math
 import os
 import re
 import queue
+import select
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from array import array
+from collections import OrderedDict
 from ctypes import wintypes
 
 from PIL import Image
@@ -41,6 +47,78 @@ def _ffmpeg():
     return E.find_ffmpeg() or "ffmpeg"
 
 
+class _LRU:
+    """A dict that keeps at most `limit` entries: the one used longest ago goes first (several threads use it)."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self._d = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key, default=None):
+        with self._lock:
+            if key in self._d:
+                self._d.move_to_end(key)
+                return self._d[key]
+        return default
+
+    def __setitem__(self, key, value):
+        with self._lock:
+            self._d[key] = value
+            self._d.move_to_end(key)
+            while len(self._d) > self.limit:
+                self._d.popitem(last=False)
+
+    def __len__(self):
+        return len(self._d)
+
+    def clear(self):
+        with self._lock:
+            self._d.clear()
+
+
+_COOKIE_ATTRS = {"domain", "path", "secure", "expires", "version", "max-age", "httponly", "samesite", "comment"}
+
+
+def _cookie_pairs(text):
+    """['a=1', 'b=2'] from yt-dlp's cookie text ('a=1; Domain=x; Path=/; b=2'): its attributes are left out."""
+    out = []
+    for part in (text or "").split(";"):
+        name, eq, value = part.strip().partition("=")
+        if eq and name and name.lower() not in _COOKIE_ATTRS:
+            out.append(f"{name}={value}")
+    return out
+
+
+def with_cookies(headers, *formats):
+    """headers plus a Cookie header: what yt-dlp kept for these formats (format["cookies"], which it scopes to the
+    format's link) and any Cookie header already there. Sites like TikTok answer 403 to a media link without them."""
+    headers = dict(headers or {})
+    pairs = []
+    for key in [k for k in headers if k.lower() == "cookie"]:
+        pairs += _cookie_pairs(headers.pop(key))
+    for f in formats:
+        if f:
+            pairs += _cookie_pairs(f.get("cookies"))
+            pairs += _cookie_pairs((f.get("http_headers") or {}).get("Cookie"))
+    seen, kept = set(), []
+    for p in pairs:
+        if p.split("=", 1)[0] not in seen:
+            seen.add(p.split("=", 1)[0])
+            kept.append(p)
+    if kept:
+        headers["Cookie"] = "; ".join(kept)
+    return headers
+
+
+def _retry_after(ex):
+    """Seconds a server asks to wait (Retry-After), or None."""
+    try:
+        return max(0.0, float(ex.headers.get("Retry-After")))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
 class RangeProxy:
     """Local HTTP server that ffmpeg reads YouTube streams through.
 
@@ -50,14 +128,16 @@ class RangeProxy:
     """
 
     GIVE_UP = 30  # seconds without a single byte before a stream counts as lost
+    MAX_WAIT = 10  # longest "try again in N seconds" (Retry-After) that is waited for
 
     _server = None
     _lock = threading.Lock()
-    _streams = {}  # key -> [url, headers, size, relink]
+    _streams = {}  # key -> [url, headers, size, relink, owners (ids of the Sources using it)]
 
     @classmethod
-    def url_for(cls, url, headers, relink=None):
-        """A 127.0.0.1 URL serving `url`, or None when the proxy can't run."""
+    def url_for(cls, url, headers, relink=None, owner=None):
+        """A 127.0.0.1 URL serving `url`, or None when the proxy can't run. owner (a Source) says who uses it:
+        forget(owner) lets go of it when its window closes."""
         with cls._lock:
             if cls._server is None:
                 try:
@@ -66,14 +146,25 @@ class RangeProxy:
                     cls._server = False
             if not cls._server:
                 return None
-            import hashlib
-
             key = hashlib.sha1(url.encode("utf-8", "replace")).hexdigest()[:20]
-            if key not in cls._streams:
-                cls._streams[key] = [url, dict(headers or {}), None, relink]
+            entry = cls._streams.get(key)
+            if entry is None:
+                entry = cls._streams[key] = [url, dict(headers or {}), None, relink, set()]
             elif relink:  # the newest Cut window's source (an earlier one may be closed)
-                cls._streams[key][3] = relink
+                entry[3] = relink
+            entry[4].add(id(owner) if owner is not None else 0)
             return f"http://127.0.0.1:{cls._server.server_address[1]}/{key}"
+
+    @classmethod
+    def forget(cls, owner):
+        """A Source is done: its streams (and the relink function that keeps the Source alive) are dropped, unless
+        another window still uses them."""
+        with cls._lock:
+            for key in list(cls._streams):
+                owners = cls._streams[key][4]
+                owners.discard(id(owner))
+                if not owners:
+                    del cls._streams[key]
 
     @classmethod
     def _start(cls):
@@ -92,12 +183,46 @@ class RangeProxy:
             def do_GET(self):
                 self._serve(body=True)
 
+            def _gone(self):
+                """True when the client (ffmpeg) has hung up."""
+                try:
+                    ready, _, _ = select.select([self.connection], [], [], 0)
+                    return bool(ready) and self.connection.recv(1, socket.MSG_PEEK) == b""
+                except (OSError, ValueError):
+                    return True
+
+            def _nap(self, seconds):
+                """Wait; False when the client hung up meanwhile (nobody is waiting for the answer any more)."""
+                end = time.monotonic() + seconds
+                while True:
+                    if self._gone():
+                        return False
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        return True
+                    time.sleep(min(0.1, left))
+
+            @staticmethod
+            def _backoff(ex, fails):
+                """Seconds to wait before asking again, None when asking again would not help: a server that says
+                "slow down" (429) is believed, not asked again every half second."""
+                if getattr(ex, "code", 0) == 429:
+                    after = _retry_after(ex)
+                    return None if after is None or after > cls.MAX_WAIT or fails >= 3 else max(1.0, after)
+                return min(0.5 * 2 ** fails, 8.0)
+
+            def _refuse(self):
+                try:
+                    self.send_error(502)
+                except OSError:
+                    pass
+
             def _serve(self, body):
                 entry = streams.get(self.path.lstrip("/"))
                 if entry is None:
                     self.send_error(404)
                     return
-                url, headers, size, relink = entry
+                url, headers, size, relink = entry[:4]
                 relinks = 0
 
                 def refused(ex):
@@ -114,6 +239,7 @@ class RangeProxy:
                     return True
 
                 deadline = time.monotonic() + cls.GIVE_UP
+                fails = 0
                 while size is None:
                     try:
                         size = entry[2] = cls._size(url, headers)
@@ -121,10 +247,14 @@ class RangeProxy:
                         if refused(ex):
                             deadline = time.monotonic() + cls.GIVE_UP
                             continue
-                        if getattr(ex, "code", 0) in (403, 404, 410) or time.monotonic() > deadline:
-                            self.send_error(502)
+                        wait = self._backoff(ex, fails)
+                        fails += 1
+                        if (getattr(ex, "code", 0) in (403, 404, 410) or isinstance(ex, _NoSize) or wait is None
+                                or time.monotonic() > deadline):
+                            self._refuse()
                             return
-                        time.sleep(0.5)
+                        if not self._nap(wait):
+                            return
                 start, end, partial = 0, size - 1, False
                 rng = self.headers.get("Range", "")
                 if rng.startswith("bytes="):
@@ -152,10 +282,13 @@ class RangeProxy:
                     return
                 pos, chunk = start, 256 * 1024  # small first chunk: the first frame comes quickly
                 failing_since = None
+                fails = 0
+                wait = 0.5
                 while pos <= end:
                     before = pos
                     last = min(end, pos + chunk - 1)
                     fatal = False
+                    wait = min(0.5 * 2 ** fails, 8.0)
                     try:
                         req = urllib.request.Request(url, headers={**headers, "Range": f"bytes={pos}-{last}"})
                         with urllib.request.urlopen(req, timeout=15) as r:
@@ -175,17 +308,26 @@ class RangeProxy:
                             failing_since = None
                             continue
                         fatal = ex.code in (403, 404, 410)  # the link expired: retrying won't help
+                        if not fatal:
+                            asked = self._backoff(ex, fails)
+                            if asked is None:  # "slow down" for longer than is worth waiting: give up
+                                fatal = True
+                            else:
+                                wait = asked
                     except (OSError, http.client.HTTPException):
                         pass  # connection to YouTube lost: retry from pos
                     if pos > before:
                         failing_since = None
+                        fails = 0
                         if pos > last:
                             chunk = min(chunk * 2, 4 * 1024 * 1024)
                         continue
                     failing_since = failing_since or time.monotonic()
                     if fatal or time.monotonic() - failing_since > cls.GIVE_UP:
                         return
-                    time.sleep(0.5)
+                    fails += 1
+                    if not self._nap(wait):  # (and nothing more is asked once ffmpeg has hung up)
+                        return
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.daemon_threads = True
@@ -203,7 +345,11 @@ class RangeProxy:
             length = r.headers.get("Content-Length")
             if length and r.status == 200:
                 return int(length)
-        raise RuntimeError("unknown size")
+        raise _NoSize("unknown size")
+
+
+class _NoSize(RuntimeError):
+    """The server doesn't say how big the file is (asking again gives the same answer)."""
 
 
 def _stream(url, headers, src=None):
@@ -211,73 +357,145 @@ def _stream(url, headers, src=None):
     With src, a link YouTube refuses is replaced (see Source.relink)."""
     if not url.startswith("http"):
         return [], url
-    local = RangeProxy.url_for(url, headers, src.relink if src is not None else None)
+    local = None
+    if src is None or not src.closed:  # (a closed window's leftover thread doesn't put the stream back)
+        local = RangeProxy.url_for(url, headers, src.relink if src is not None else None, src)
     if local:
         return [], local
     args = ["-headers", "".join(f"{k}: {v}\r\n" for k, v in (headers or {}).items())] if headers else []
     return args, url
 
 
+def _env():
+    """ffmpeg's environment: the app's own relay on 127.0.0.1 must not go through a proxy set by http_proxy."""
+    env = dict(os.environ)
+    old = ""
+    for k in [k for k in env if k.lower() == "no_proxy"]:
+        old = env.pop(k)
+    env["no_proxy"] = ",".join(x for x in (old, "127.0.0.1", "localhost") if x)
+    return env
+
+
 def _run(args, **kw):
     return subprocess.Popen([_ffmpeg(), "-nostdin", "-hide_banner", "-loglevel", "error", *args],
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                            creationflags=NO_WINDOW, **kw)
+                            creationflags=NO_WINDOW, env=_env(), **kw)
+
+
+class _BadAnswer(OSError):
+    """A server's answer that doesn't add up (asking again gives the same)."""
 
 
 def fetch_to_file(url, headers, path, total=None, on_progress=None, alive=lambda: True, chunk=10 * 1024 * 1024,
-                  relink=None):
-    """Download url to path in byte ranges (YouTube serves ranged requests at full speed).
+                  relink=None, limit=None):
+    """Download url to path in byte ranges (YouTube serves ranged requests at full speed). Returns the bytes saved.
+    Raises OSError when the answers don't add up (the file cut short, a wrong part, more than `limit` bytes: 512 MB
+    unless told). The file is deleted again unless the whole file came (or alive() said stop).
     relink(url) -> (url, headers) or None: a working link when YouTube refuses this one."""
+    limit = limit or MAX_FETCH
     got = relinks = 0
-    with open(path, "wb") as f:
-        while alive():
-            req = urllib.request.Request(url, headers={**(headers or {}), "Range": f"bytes={got}-{got + chunk - 1}"})
-            try:
-                with urllib.request.urlopen(req, timeout=30) as r:
-                    data = r.read()
-                    if total is None:
-                        cr = r.headers.get("Content-Range", "")
-                        if "/" in cr and cr.rsplit("/", 1)[1].isdigit():
-                            total = int(cr.rsplit("/", 1)[1])
-            except urllib.error.HTTPError as ex:
-                if ex.code == 416:  # asked past the end: finished
+    sure = None  # the file's size as the server says it (Content-Range), which beats the caller's estimate
+    ok = False
+    try:
+        with open(path, "wb") as f:
+            while alive():
+                req = urllib.request.Request(url, headers={**(headers or {}),
+                                                           "Range": f"bytes={got}-{got + chunk - 1}"})
+                try:
+                    with urllib.request.urlopen(req, timeout=30) as r:
+                        if r.status != 206:  # the server ignored the range: what comes is the whole file, once
+                            f.seek(0)
+                            f.truncate()
+                            got = 0
+                            size = total or int(r.headers.get("Content-Length") or 0) or None
+                            while alive():
+                                piece = r.read(1024 * 1024)
+                                if not piece:
+                                    ok = True
+                                    break
+                                got += len(piece)
+                                if got > limit:
+                                    raise _BadAnswer("The file is bigger than a preview needs")
+                                f.write(piece)
+                                if size and on_progress:
+                                    on_progress(min(0.99, got / size))
+                            break
+                        m = re.match(r"bytes (\d+)-\d+/(\d+|\*)", r.headers.get("Content-Range", ""))
+                        if m and int(m.group(1)) != got:
+                            raise _BadAnswer("The server sent another part of the file than asked for")
+                        if m and m.group(2) != "*":
+                            sure = total = int(m.group(2))
+                        data = r.read()
+                except urllib.error.HTTPError as ex:
+                    if ex.code == 416:  # asked past the end: finished
+                        ok = True
+                        break
+                    if ex.code in (403, 410) and relink and relinks < 3:
+                        relinks += 1
+                        new = relink(url)
+                        if new:
+                            url, headers = new
+                            continue
+                    raise
+                if not alive():
                     break
-                if ex.code in (403, 410) and relink and relinks < 3:
-                    relinks += 1
-                    new = relink(url)
-                    if new:
-                        url, headers = new
-                        continue
-                raise
-            if not data:
-                break
-            f.write(data)
-            got += len(data)
-            if total and on_progress:
-                on_progress(min(0.99, got / total))
-            if len(data) < chunk or (total and got >= total):
-                break
+                if not data:
+                    if sure and got < sure:
+                        raise _BadAnswer("The download stopped before the end of the file")
+                    ok = True
+                    break
+                if got + len(data) > limit:
+                    raise _BadAnswer("The file is bigger than a preview needs")
+                f.write(data)
+                got += len(data)
+                if total and on_progress:
+                    on_progress(min(0.99, got / total))
+                if total and got >= total:
+                    ok = True
+                    break
+                if len(data) < chunk and not sure:  # (with a size from the server, a short answer is asked on)
+                    ok = True
+                    break
+    finally:
+        if not ok:  # (the caller's own finally has nothing left to delete)
+            try:
+                os.remove(path)
+            except OSError:
+                pass
     return got
 
 
+MAX_FETCH = 512 * 1024 * 1024  # bytes: fetch_to_file's cap when it doesn't know better
+_TEMP_PREFIX = "ytdl-preview-"
+_mine = set()  # temp files this run made
+
+
 def temp_path(suffix):
-    fd, path = tempfile.mkstemp(prefix="ytdl-preview-", suffix=suffix)
+    fd, path = tempfile.mkstemp(prefix=_TEMP_PREFIX, suffix=suffix)
     os.close(fd)
+    _mine.add(path)
     return path
 
 
+def remove_now(path, tries=10):
+    """Delete a temp file, asking again for a couple of seconds while something (ffmpeg closing) still holds it."""
+    for _ in range(tries):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            break
+        except OSError:
+            time.sleep(0.2)
+            gc.collect()  # (a file left open by a failed download is closed once its error is cleaned up)
+            continue
+        break
+    if not os.path.exists(path):
+        _mine.discard(path)
+
+
 def remove_later(path):
-    """Delete a temp file once nothing holds it any more (ffmpeg may still be closing it)."""
-    def remove():
-        for _ in range(20):
-            try:
-                os.remove(path)
-                return
-            except FileNotFoundError:
-                return
-            except OSError:
-                time.sleep(0.5)
-    threading.Thread(target=remove, daemon=True).start()
+    """Delete a temp file once nothing holds it any more (ffmpeg or a download may still be closing it)."""
+    threading.Thread(target=remove_now, args=(path, 150), daemon=True).start()
 
 
 # ---- source ------------------------------------------------------------------------------------
@@ -293,10 +511,19 @@ class Source:
         self.video_size = video_size
         self.title = title
         self.page = None  # the video's YouTube link, to read fresh stream links if these stop working
+        self.audio_lang = None  # the sound track chosen on the card (None: the video's own)
         self.available_at = 0  # YouTube serves only the start of the streams until then (the time of its ad)
+        self.closed = False
         self._relink_lock = threading.Lock()
         self._relinked = -1e9
         self._old = {}  # earlier links -> "video" / "audio"
+
+    def close(self):
+        """The Cut window closed: let go of the relay's entry for these streams (and the sheets loaded for them)."""
+        self.closed = True
+        RangeProxy.forget(self)
+        if self.storyboard is not None:
+            self.storyboard.cache.clear()
 
     def relink(self, url):
         """YouTube refused url: (a working link, headers) for the same stream, or None. Before available_at,
@@ -317,7 +544,7 @@ class Source:
             self._relinked = time.monotonic()
             try:
                 E.forget_read(self.page)
-                new = fetch_source(self.page)
+                new = fetch_source(self.page, audio_lang=self.audio_lang)
             except Exception:
                 return None
             if not new.video:
@@ -349,8 +576,21 @@ def stream_length(f, reported):
     return length if length > 0 and (not reported or abs(length - reported) <= 3) else None
 
 
-def fetch_source(url):
-    """Read a YouTube video's streams. Raises on failure (message via engine.clean_error)."""
+def _pick_audio(audios, lang=None):
+    """The sound track for the preview: in the card's language when it has one (Settings.audio_lang), else the
+    video's own (highest language_preference: YouTube marks the original so), then the smallest (quickest to load)."""
+    if lang:
+        same = [f for f in audios if (f.get("language") or "").lower() == lang.lower()]
+        same = same or [f for f in audios if (f.get("language") or "").lower().split("-")[0] == lang.lower().split("-")[0]]
+        audios = same or audios
+    best = max(f.get("language_preference") or 0 for f in audios)
+    audios = [f for f in audios if (f.get("language_preference") or 0) == best]
+    return min(audios, key=lambda f: f.get("abr") or f.get("tbr") or 999)
+
+
+def fetch_source(url, cancelled=None, audio_lang=None):
+    """Read a YouTube video's streams. Raises on failure (message via engine.clean_error).
+    cancelled(): True once nobody wants the answer (the window closed); audio_lang: the card's sound track."""
     info = E.read_raw(url)
     formats = info.get("formats") or []
     headers = info.get("http_headers") or {}
@@ -370,12 +610,14 @@ def fetch_source(url):
         return (abs(h - 360) if 0 < h <= 480 else 1000 + h, 0 if (f.get("vcodec") or "").startswith("avc") else 1)
     video = min(videos, key=vkey) if videos else None
     if video is None:  # only streamed in pieces (HLS) or otherwise unreadable here: a small copy is downloaded
-        return downloaded_source(url, info)
+        return downloaded_source(url, info, cancelled)
     audios = [f for f in formats if https(f) and f.get("acodec") not in (None, "none")
               and f.get("vcodec") in (None, "none")]
-    audio = min(audios, key=lambda f: f.get("abr") or f.get("tbr") or 999) if audios else None
+    audio = _pick_audio(audios, audio_lang) if audios else None
     width, height = video.get("width"), video.get("height")
-    vheaders = video.get("http_headers") or headers
+    same_host = audio is not None and urllib.parse.urlparse(audio["url"]).hostname == \
+        urllib.parse.urlparse(video["url"]).hostname
+    vheaders = with_cookies(video.get("http_headers") or headers, video, audio if same_host else None)
     if not duration or not height or (audio is None and video.get("acodec") is None):
         p = probe_stream(video["url"], vheaders)  # ask the file: Instagram gives no length, X GIFs no size or sound
         duration = duration or p["duration"]
@@ -401,7 +643,7 @@ def fetch_source(url):
             return (f or {}).get("filesize")
         if f.get("vcodec") is None and f.get("acodec") is None:  # X: its estimates run several times too big
             try:
-                return RangeProxy._size(f["url"], f.get("http_headers") or headers)
+                return RangeProxy._size(f["url"], with_cookies(f.get("http_headers") or headers, f))
             except Exception:
                 return None
         return f.get("filesize_approx")
@@ -409,6 +651,7 @@ def fetch_source(url):
                  dict(vheaders), width or 16, height or 9,
                  sb, size_of(audio), info.get("title") or "", size_of(video), video_end)
     src.page = url
+    src.audio_lang = audio_lang
     src.available_at = max([f.get("available_at") or 0 for f in (video, audio) if f] or [0])
     return src
 
@@ -432,44 +675,135 @@ def probe_stream(url, headers=None):
 
 PREVIEW_DIR = os.path.join(tempfile.gettempdir(), "YouTubeDownloader-preview")
 PREVIEW_COPY_MAX = 20 * 60  # seconds: longer videos aren't downloaded just for a preview
+PREVIEW_COPY_BYTES = 400 * 1024 * 1024  # and a copy that grows past this (per stream) is stopped
+_copy_locks = {}  # preview key -> Lock: one download per link at a time
+_copy_locks_lock = threading.Lock()
 
 
-def downloaded_source(url, info):
+class _CopyStopped(Exception):
+    """Raised inside yt-dlp's progress hook to end a preview copy nobody waits for."""
+
+
+def _preview_key(url):
+    """The file name stem of a link's preview copy (a hash of the whole link: names can't be mixed up)."""
+    return hashlib.sha1(E._read_key(url).encode("utf-8", "replace")).hexdigest()[:24]
+
+
+def _preview_files(key=None):
+    """(name, path) of the files in the preview folder, those of one key if given."""
+    try:
+        names = os.listdir(PREVIEW_DIR)
+    except OSError:
+        return []
+    return [(n, os.path.join(PREVIEW_DIR, n)) for n in names if key is None or n.startswith(key + ".")]
+
+
+def _is_copy_name(name, key):
+    """key.mp4 / key.flv / key.f4v: a finished copy. Not yt-dlp's pieces (key.f137.mp4), its .part files or ours."""
+    rest = name[len(key):]
+    return name.startswith(key) and re.fullmatch(r"\.[A-Za-z0-9]{1,5}", rest) is not None \
+        and rest[1:].lower() not in ("part", "ytdl", "temp")
+
+
+def _remove_quietly(path):
+    try:
+        os.remove(path)
+        return True
+    except OSError:
+        return False
+
+
+def sweep_temp(final=False):
+    """Delete what earlier runs left in %TEMP%: ytdl-preview-* files and unfinished preview copies nobody has touched
+    for 15 minutes, and preview copies older than a day. Safe to call at start and at exit (it never raises, and files
+    a second copy of the app is still writing are too fresh to go). With final=True (at exit) the temp files this run
+    made go too. Returns how many files were deleted."""
+    removed = 0
+    now = time.time()
+    try:
+        if final:
+            for p in list(_mine):
+                removed += _remove_quietly(p)
+                if not os.path.exists(p):
+                    _mine.discard(p)
+        tmp = tempfile.gettempdir()
+        for name in os.listdir(tmp):
+            if name.startswith(_TEMP_PREFIX):
+                p = os.path.join(tmp, name)
+                try:
+                    if p in _mine and not final:
+                        continue
+                    if now - os.path.getmtime(p) > 900:
+                        removed += _remove_quietly(p)
+                except OSError:
+                    pass
+        for name, p in _preview_files():
+            try:
+                age = now - os.path.getmtime(p)
+            except OSError:
+                continue
+            finished = re.fullmatch(r"[0-9a-f]{24}\.[A-Za-z0-9]{1,5}", name) is not None
+            if age > 86400 or (not finished and age > 900):
+                removed += _remove_quietly(p)
+    except Exception:
+        pass
+    return removed
+
+
+def forget_preview_copies(urls):
+    """Delete the preview copies (and unfinished ones) of these links: a private window that closes leaves nothing
+    of what was watched. Returns how many files were deleted."""
+    removed = 0
+    for url in urls or []:
+        try:
+            key = _preview_key(url)
+        except Exception:
+            continue
+        for _name, p in _preview_files(key):
+            removed += _remove_quietly(p)
+    return removed
+
+
+def _copy_ok(path, duration):
+    """A copy is the right one when its length matches the video's (a copy made from pieces repeated by two downloads
+    at once is longer)."""
+    length = probe_stream(path)["duration"]
+    return length > 0 and abs(length - duration) <= max(3.0, duration * 0.08)
+
+
+def downloaded_source(url, info, cancelled=None):
     """For videos without a stream the preview can read directly (only HLS pieces): a small copy (up to 480p) is
-    downloaded and previewed. Kept for a day, so opening the cutter again is instant."""
-    import glob
-
-    import yt_dlp
-
+    downloaded and previewed. Kept for a day, so opening the cutter again is instant. One download per link at a
+    time (a second window waits for it); cancelled() ends the download when the window that wanted it closed."""
     formats = info.get("formats") or []
     if formats and all(f.get("vcodec") == "none" or (f.get("format_note") or "").lower().startswith("audio")
                        for f in formats):
         raise RuntimeError("This post has only sound, no picture, so there's nothing to preview.")
-    if (info.get("duration") or 0) > PREVIEW_COPY_MAX:
+    if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming", "post_live"):
+        raise RuntimeError("No preview: this is a live stream (it has no end to copy), so it can't be cut here.")
+    duration = info.get("duration") or 0
+    if duration <= 0:
+        raise RuntimeError("No preview: the length of this video isn't known, so it can't be copied for a preview.")
+    if duration > PREVIEW_COPY_MAX:
         raise RuntimeError("No preview: this video is only streamed in pieces, and too long to copy for a preview.")
     os.makedirs(PREVIEW_DIR, exist_ok=True)
-    for old in glob.glob(os.path.join(PREVIEW_DIR, "*")):
-        try:
-            if time.time() - os.path.getmtime(old) > 86400:
-                os.remove(old)
-        except OSError:
-            pass
-    key = re.sub(r"[^\w-]", "_", E._read_key(url))[-80:]
-    done = glob.glob(os.path.join(PREVIEW_DIR, key + ".*"))
-    done = [p for p in done if not p.endswith((".part", ".ytdl")) and ".f" not in os.path.basename(p)[len(key):]]
-    if not done:
-        opts = dict(E.base_options(), outtmpl=os.path.join(PREVIEW_DIR, key + ".%(ext)s"), noplaylist=True,
-                    format="b[height<=480]/bv*[height<=480]+ba/wv*+ba/w/b", merge_output_format="mp4")
-        opts.update(E._stream_ydl_options(url))  # (a stream link's key and Referer)
-        try:
-            with E.new_ydl(opts) as ydl:
-                ydl.process_ie_result(dict(info), download=True)
-        except Exception as ex:
-            raise RuntimeError(f"No preview: {E.clean_error(ex)}") from None
-        done = [p for p in glob.glob(os.path.join(PREVIEW_DIR, key + ".*"))
-                if not p.endswith((".part", ".ytdl")) and ".f" not in os.path.basename(p)[len(key):]]
+    sweep_temp()
+    key = _preview_key(url)
+    with _copy_locks_lock:
+        lock = _copy_locks.setdefault(key, threading.Lock())
+    while not lock.acquire(timeout=0.3):  # another window is making this copy: wait for it, then use it
+        if cancelled and cancelled():
+            raise RuntimeError("Cancelled")
+    try:
+        done = [p for n, p in _preview_files(key) if _is_copy_name(n, key)]
+        if done and not _copy_ok(done[0], duration):  # not the video (a leftover of something that went wrong)
+            for p in done:
+                _remove_quietly(p)
+            done = []
         if not done:
-            raise RuntimeError("No preview stream is available for this video.")
+            done = [_make_copy(url, info, key, duration, cancelled)]
+    finally:
+        lock.release()
     if probe_stream(done[0])["height"] is None:
         raise RuntimeError("This post has only sound, no picture, so there's nothing to preview.")
     src = local_source(done[0])
@@ -477,6 +811,54 @@ def downloaded_source(url, info):
     if src.duration <= 0:
         raise RuntimeError("Couldn't find out how long this video is.")
     return src
+
+
+def _make_copy(url, info, key, duration, cancelled):
+    """Download the copy under a name of its own, check it, and only then give it its final name (so nobody ever
+    reads, or reuses, a half-made file). Whatever is left of the attempt is deleted."""
+    tag = f"{key}.t{os.urandom(4).hex()}"
+
+    def hook(d):
+        if cancelled and cancelled():
+            raise _CopyStopped()
+        if (d.get("downloaded_bytes") or 0) > PREVIEW_COPY_BYTES:
+            raise _CopyStopped()
+
+    opts = dict(E.base_options(), outtmpl=os.path.join(PREVIEW_DIR, tag + ".%(ext)s"), noplaylist=True,
+                format="b[height<=480]/bv*[height<=480]+ba/wv*+ba/w/b", merge_output_format="mp4",
+                progress_hooks=[hook])
+    opts.update(E._stream_ydl_options(url))  # (a stream link's key and Referer)
+    try:
+        try:
+            with E.new_ydl(opts) as ydl:
+                ydl.process_ie_result(dict(info), download=True)
+        except Exception as ex:
+            if cancelled and cancelled():
+                raise RuntimeError("Cancelled") from None
+            if isinstance(ex, _CopyStopped) or "_CopyStopped" in repr(getattr(ex, "exc_info", "")):
+                raise RuntimeError("No preview: the copy is getting too big for a preview.") from None
+            raise RuntimeError(f"No preview: {E.clean_error(ex)}") from None
+        made = [(n, p) for n, p in _preview_files(tag)
+                if re.fullmatch(r"\.[A-Za-z0-9]{1,5}", n[len(tag):]) and n[len(tag) + 1:].lower() not in ("part", "ytdl")]
+        if not made:
+            raise RuntimeError("No preview stream is available for this video.")
+        name, path = made[0]
+        if not _copy_ok(path, duration):
+            raise RuntimeError("No preview: the copy that was made isn't as long as the video. Try again.")
+        for n, p in _preview_files(key):  # (an older copy of another type)
+            if _is_copy_name(n, key):
+                _remove_quietly(p)
+        final = os.path.join(PREVIEW_DIR, key + name[len(tag):])
+        try:
+            os.replace(path, final)
+        except OSError:
+            raise RuntimeError("No preview: the preview copy is in use. Close the other Cut window and try again.") \
+                from None
+        return final
+    finally:
+        for _n, p in _preview_files(tag):
+            if not _remove_quietly(p):  # (yt-dlp may still hold it until the error has gone by)
+                remove_later(p)
 
 
 def local_source(path):
@@ -560,7 +942,10 @@ class FrameGrabber:
                 t, size, cb = self.want
                 self.want = None
                 self.busy = True
-            img = grab_frame(self.src, t, size)
+            try:
+                img = grab_frame(self.src, t, size)
+            except Exception:  # (ffmpeg couldn't be started...): the window says so, and the next request tries again
+                img = None
             with self.cv:
                 self.busy = False
                 stale = self.want is not None
@@ -587,7 +972,7 @@ class Storyboard:
             d = frag.get("duration") or (duration / max(1, len(fmt["fragments"])))
             self.sheets.append((start, d, frag["url"]))
             start += d
-        self.cache = {}
+        self.cache = _LRU(12)  # sheets are ~1.5 MB each: an hour-long video has about 40
         n = self.cols * self.rows
         fps = fmt.get("fps")
         self.per = 1 / fps if fps else self.sheets[0][1] / n  # seconds per picture
@@ -637,7 +1022,7 @@ class TileLoader:
         self.cv = threading.Condition()
         self.stack = []
         self.pending = set()
-        self.cache = {}
+        self.cache = _LRU(400)
         self.alive = True
         for _ in range(1 if src.storyboard else workers):
             threading.Thread(target=self._work, daemon=True, name="tiles").start()
@@ -725,6 +1110,9 @@ class AudioTrack:
         except Exception as ex:
             self.error = str(ex) or "Couldn't load the audio"
             self.call_soon(self.on_progress, "error", 0.0)
+        finally:
+            if self._tmp and (not self.alive or self.error):  # the worker deletes its own file (close() may be early)
+                remove_now(self._tmp)
 
     def _download(self):
         """YouTube now and then refuses a link (HTTP 403) that works a moment later, or after reading the video
@@ -734,14 +1122,17 @@ class AudioTrack:
             try:
                 fetch_to_file(self.src.audio, self.src.headers, path, self.src.audio_size,
                               lambda f: self.call_soon(self.on_progress, "download", f), lambda: self.alive,
-                              relink=self.src.relink)
+                              relink=self.src.relink, limit=self.MAX_DOWNLOAD)
                 return path
             except (OSError, http.client.HTTPException) as ex:
                 if not self.alive:
                     raise
                 code = getattr(ex, "code", None)
+                if isinstance(ex, _BadAnswer):
+                    raise RuntimeError(f"Couldn't load the waveform ({ex})") from ex
                 if attempt == 2 or code in (403, 404, 410):  # relink already tried what can be tried
-                    raise RuntimeError(f"Couldn't load the waveform (YouTube refused it, HTTP {code})"
+                    site = E.site_name(E.site_of(self.src.page or "")) or "The site"
+                    raise RuntimeError(f"Couldn't load the waveform ({site} refused it, HTTP {code})"
                                        if code else "Couldn't load the waveform (the connection failed)") from ex
                 time.sleep((1, 3)[attempt])
 
@@ -874,6 +1265,7 @@ class WaveOut:
         self.queued = 0  # samples written since opening (or reset)
         self.silence = False  # SoundOutputs: fill with silence
         self.closed = False
+        self.failed = None  # why the device stopped taking sound, once it has
         self.lock = threading.RLock()  # the UI thread pauses / closes while the audio thread writes
 
     def write(self, data, alive=lambda: True):
@@ -888,8 +1280,14 @@ class WaveOut:
                     hdr.lpData = ctypes.cast(buf, ctypes.c_void_p)
                     hdr.dwBufferLength = len(data)
                     size = ctypes.sizeof(_WAVEHDR)
-                    self.winmm.waveOutPrepareHeader(self.handle, ctypes.byref(hdr), size)
-                    self.winmm.waveOutWrite(self.handle, ctypes.byref(hdr), size)
+                    res = self.winmm.waveOutPrepareHeader(self.handle, ctypes.byref(hdr), size)
+                    if res == 0:
+                        res = self.winmm.waveOutWrite(self.handle, ctypes.byref(hdr), size)
+                        if res != 0:
+                            self.winmm.waveOutUnprepareHeader(self.handle, ctypes.byref(hdr), size)
+                    if res != 0:  # the device doesn't take sound any more (unplugged...): don't wait for a slot that never frees
+                        self.failed = f"waveOut error {res}"
+                        return False
                     self.slots.append((hdr, buf))
                     self.queued += len(data) // (2 * self.channels)
                     return True
@@ -1074,6 +1472,7 @@ class Player:
     BUFFER = 0.7  # seconds of video decoded before playing / resuming
     AUDIO_BUFFER = 0.2  # seconds of sound queued before playing / resuming
     RETRIES = 5  # reopening a stream this often without getting anything new: give up
+    FRAME_BUDGET = 48 * 1024 * 1024  # bytes of decoded pictures waiting to be shown
 
     def __init__(self, src, audio_path, t0, t1, size, volume=1.0, outputs=None):
         """audio_path: local copy of the sound, or None to stream it from src.audio. outputs: SoundOutputs to
@@ -1081,10 +1480,19 @@ class Player:
         self.volume = volume
         self.src, self.t0 = src, t0
         self.t1 = min(t1 if t1 is not None else src.duration, src.duration)
-        self.size = size
+        self.show_size = size  # what the window shows
+        w, h = size
+        s = 1.0  # no use decoding more pixels than the stream has (a 360p stream on a big canvas): scaled up when shown
+        if src.width >= 64 and src.height >= 64:
+            s = min(1.0, src.width / w, src.height / h)
+        self.size = (max(2, int(w * s) // 2 * 2), max(2, int(h * s) // 2 * 2)) if s < 1.0 else size
         fps = src.fps or 25
         self.FPS = max(1, int(round(fps if fps <= 31 else fps / 2)))  # 50/60 fps sources: every second frame
-        self.frames = queue.Queue(maxsize=self.FPS * 4)
+        # about 4 seconds of picture ahead, but never more than FRAME_BUDGET bytes (and always enough for BUFFER)
+        frame_bytes = self.size[0] * self.size[1] * 3
+        self.frames = queue.Queue(maxsize=max(int(self.FPS * self.BUFFER) + 3,
+                                              min(self.FPS * 4, self.FRAME_BUDGET // max(1, frame_bytes))))
+        self.sound_error = None  # the sound output stopped working (the picture goes on without sound)
         self.alive = True
         self.buffering = True  # waiting for data (shown as "Loading…")
         self.video_done = False
@@ -1160,7 +1568,9 @@ class Player:
             if self.t0 + seconds(total) >= end:  # (even with nothing at all: from just before the end there may be
                 return True                         # no picture left, as it often ends a little before the sound)
             fails = 0 if got else fails + 1
-            if fails >= self.RETRIES or not path.startswith("http"):
+            if not path.startswith("http"):  # a file on this PC doesn't come back by asking again: it just ends early
+                return total > 0
+            if fails >= self.RETRIES:
                 return False
             time.sleep(min(2.0, 0.25 * (fails + 1)))
         return True
@@ -1190,6 +1600,8 @@ class Player:
         except Exception:
             pass
         finally:
+            if self.wave is not None and self.wave.failed and self.alive:
+                self.sound_error = "The sound output stopped working, so the rest plays without sound."
             self.audio_eof = True
             while self.alive and self.wave.pending():
                 time.sleep(0.02)
@@ -1237,7 +1649,8 @@ class Player:
             self.error = str(ex)
         finally:
             if not complete and self.alive and self.error is None:
-                self.error = "The connection was lost"
+                self.error = ("The connection was lost" if str(self.src.video).startswith("http")
+                              else "The video file couldn't be read")
             self.video_done = True
 
     # ---- clock (UI thread) -----------------------------------------------------------------------
@@ -1319,6 +1732,8 @@ class Player:
                 due = self.frames.get_nowait()
             except queue.Empty:
                 break
+        if due is not None and due[1].size != tuple(self.show_size):  # (decoded at the stream's own size)
+            due = (due[0], due[1].resize(self.show_size, Image.BILINEAR))
         return due
 
     def finished(self):
@@ -1347,4 +1762,5 @@ class Player:
 
 
 __all__ = ["Source", "fetch_source", "local_source", "grab_frame", "FrameGrabber", "Storyboard", "TileLoader",
-           "AudioTrack", "WaveOut", "SoundOutputs", "Player", "PEAKS_PER_SEC"]
+           "AudioTrack", "WaveOut", "SoundOutputs", "Player", "PEAKS_PER_SEC", "sweep_temp",
+           "forget_preview_copies"]

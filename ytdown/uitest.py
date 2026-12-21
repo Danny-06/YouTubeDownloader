@@ -350,7 +350,8 @@ def run(outdir):
         need(len(app.items) == 1 and app.items[0].status == "cancelled", f"after reopening: "
                                                                            f"{[i.status for i in app.items]}")
         back = app.items[0]
-        need(back.detail == ui.STOPPED or back.error == ui.STOPPED, f"detail {back.detail!r}")
+        # (stopped while processing: it can't continue half-way, the card says it downloads again)
+        need(ui.STOPPED_PROCESSING in (back.detail, back.error), f"detail {back.detail!r}")
         app.download_now(back)
         need(pump(root, lambda: back.status in ("done", "failed"), 180) and back.status == "done",
              f"continued: {back.status} {back.error}")

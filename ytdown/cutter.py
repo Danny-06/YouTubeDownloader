@@ -6,6 +6,7 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
+from collections import OrderedDict
 
 import customtkinter as ctk
 from PIL import ImageTk
@@ -35,6 +36,7 @@ class Timeline(tk.Canvas):
         self.font_b = tkfont.Font(family=T.FAMILY, size=-self.px(13), weight="bold")
         self.photos = {}
         self.drag = None
+        self._moved = False
         self._pending = False
         self.bind("<Configure>", lambda e: self.redraw())
         self.bind("<ButtonPress-1>", self._press)
@@ -246,6 +248,7 @@ class Timeline(tk.Canvas):
             self.drag = ("overview", e.x, self.ed.view)
         elif what in ("start", "end"):
             self.drag = (what, e.x, self.ed.start if what == "start" else self.ed.end)
+            self._moved = False  # a click on a handle (or the first click of a double-click) must not move it
             self.ed.begin_handle_drag(what)
         else:
             self.drag = ("playhead",)
@@ -262,6 +265,10 @@ class Timeline(tk.Canvas):
             self.ed.set_view(v0 + dt, v1 + dt)
         elif kind in ("start", "end"):
             _k, x0, t0 = self.drag
+            if not self._moved:
+                if abs(e.x - x0) < self.px(4):  # a few pixels of a shaky hand aren't a drag (7 s on a 2-hour video)
+                    return
+                self._moved = True
             fine = bool(e.state & 0x0001)  # Shift: 10x finer
             dt = self.t_of(e.x) - self.t_of(x0)
             self.ed.move_handle(kind, t0 + (dt / 10 if fine else dt))
@@ -317,9 +324,10 @@ class CutDialog(ctk.CTkToplevel):
         self.player = None
         self._pending_play = None  # Play was pressed before the video was loaded: what to play then
         self._load_failed = False
-        self._tile_photos = {}
+        self._tile_photos = OrderedDict()  # (the least recently used go first when there are too many)
         self._frame_photo = None
         self._frame_job = None
+        self._tick_job = None
         self._closing = False
         self.audio_only = item.settings.mode == "Audio only"
 
@@ -467,7 +475,9 @@ class CutDialog(ctk.CTkToplevel):
 
         def work():
             try:
-                src = M.fetch_source(self.item.info.url)
+                # (cancelled when the window closes: a preview copy being made stops, and its file goes)
+                src = M.fetch_source(self.item.info.url, lambda: self._closing,
+                                     getattr(self.item.settings, "audio_lang", None))
             except Exception as ex:
                 self.app.call_soon(self._source_failed, E.clean_error(ex))
                 return
@@ -480,7 +490,20 @@ class CutDialog(ctk.CTkToplevel):
         self._load_failed = True
         self._cancel_pending_play()
         self.audio_note = ""
-        self._show_message(f"Couldn't load the preview: {message}\nYou can still type the start and end times.")
+        if self.dur <= 0:  # the read that just ran may have found the length
+            raw = E.cached_read(self.item.info.url)
+            found = float(raw.get("duration") or 0) if isinstance(raw, dict) else 0.0
+            if found > 0:
+                if not self.item.info.full:
+                    self.app._info_known(self.item, E.video_info(raw, self.item.info.url))
+                self.dur = found
+                if self.end <= self.start:
+                    self.end = self.dur
+                self.view = (0.0, max(self.dur, MIN_SPAN))
+                self.update_fields()
+        # (with no length at all, no time can be typed: don't say it can)
+        hint = "\nYou can still type the start and end times." if self.dur > 0 else ""
+        self._show_message(f"Couldn't load the preview: {message}{hint}")
         self.timeline.redraw()
 
     def _source_ready(self, src):
@@ -532,15 +555,16 @@ class CutDialog(ctk.CTkToplevel):
         key = (self.tiles.key(t), size)
         photo = self._tile_photos.get(key)
         if photo is not None:
+            self._tile_photos.move_to_end(key)
             return photo
         v0, v1 = self.view
         img = self.tiles.get(t, size, self.timeline.schedule, lambda t=t: self.view[0] - 1 <= t <= self.view[1] + 1)
         if img is None:
             return None
         photo = ImageTk.PhotoImage(img, master=self)
-        if len(self._tile_photos) > 600:
-            self._tile_photos.clear()
         self._tile_photos[key] = photo
+        while len(self._tile_photos) > 600:  # (the oldest: not the tiles being drawn right now)
+            self._tile_photos.popitem(last=False)
         return photo
 
     def _preview_size(self):
@@ -594,9 +618,13 @@ class CutDialog(ctk.CTkToplevel):
             try:
                 M.fetch_to_file(self.src.video, self.src.headers, path, size,
                                 lambda f: self.app.call_soon(self._fallback_progress, f), lambda: not self._closing,
-                                relink=self.src.relink)
+                                relink=self.src.relink, limit=max(self.FALLBACK_MAX, 2 * size))
             except Exception as ex:
+                M.remove_now(path)
                 self.app.call_soon(self._fallback_done, None, E.clean_error(ex))
+                return
+            if self._closing:  # (the window closed meanwhile: this file is the worker's to delete)
+                M.remove_now(path)
                 return
             self.app.call_soon(self._fallback_done, path, None)
         threading.Thread(target=work, daemon=True, name="cut-fallback").start()
@@ -654,12 +682,15 @@ class CutDialog(ctk.CTkToplevel):
 
     def _scrub_preview(self):
         """While dragging: the storyboard frame right away (exact frame follows when the mouse rests)."""
-        if self.tiles is None:
-            return
+        if self.tiles is None or self.src is None or self.src.storyboard is None:
+            return  # (without a storyboard each picture would be an ffmpeg start per 0.1 s passed over: the exact
+            #         frame follows when the mouse rests, and the newest request wins there)
         size = self._preview_size()
-        img = self.tiles.cache.get((self.tiles.key(self.playhead), (size[0] // 4, size[1] // 4)))
+        t = self.playhead
+        img = self.tiles.cache.get((self.tiles.key(t), (size[0] // 4, size[1] // 4)))
         if img is None:
-            self.tiles.get(self.playhead, (size[0] // 4, size[1] // 4), lambda: None, lambda: True)
+            self.tiles.get(t, (size[0] // 4, size[1] // 4), lambda: None,
+                           lambda t=t: abs(self.playhead - t) < 0.5 and not self._closing)
         else:
             self._show_image(img.resize(size))
 
@@ -807,16 +838,18 @@ class CutDialog(ctk.CTkToplevel):
     def _check_typed(self, which):
         e = self.start_entry if which == "start" else self.end_entry
         t = E.parse_time(e.get())
-        ok = t is not None and (0 <= t < self.end - MIN_CUT + 1e-6 if which == "start"
-                                else self.start + MIN_CUT - 1e-6 < t <= self.dur + 1e-6)
+        # (a start after the present end is fine: typing the start first is how a cut moves to a later part, and
+        # _typed takes the end along)
+        ok = t is not None and (0 <= t <= self.dur - MIN_CUT + 1e-6 if which == "start"
+                                else MIN_CUT - 1e-6 <= t <= self.dur + 1e-6)
         e.configure(border_color=T.FIELD if ok else T.ERROR)
         if not ok:
             if t is None:
                 msg = "Type a time like 1:23.5 or 1:02:03"
             elif which == "start":
-                msg = "The start must be before the end"
+                msg = f"The start must be at least {MIN_CUT:g} s before the end of the video"
             else:
-                msg = f"The end must be after the start and at most {E.fmt_time(self.dur, True)}"
+                msg = f"The end must be at least {MIN_CUT:g} s into the video and at most {E.fmt_time(self.dur, True)}"
             self.status.configure(text=msg, text_color=T.ERROR)
         else:
             self.status.configure(text="")
@@ -829,10 +862,17 @@ class CutDialog(ctk.CTkToplevel):
                 self.update_fields()
                 self.status.configure(text="")
             return
+        length = max(MIN_CUT, self.end - self.start)
         if which == "start":
             self.start = self.snap(t)
+            if self.end < self.start + MIN_CUT:  # moved past the end: the cut keeps its length (as far as it fits)
+                self.end = self.snap(min(self.dur, self.start + length))
+                self.start = max(0.0, min(self.start, self.end - MIN_CUT))
         else:
             self.end = self.snap(t)
+            if self.start > self.end - MIN_CUT:
+                self.start = self.snap(max(0.0, self.end - length))
+                self.end = min(self.dur, max(self.end, self.start + MIN_CUT))
         self.update_fields()
         self.set_playhead(self.start if which == "start" else self.end)
 
@@ -976,6 +1016,7 @@ class CutDialog(ctk.CTkToplevel):
         self._tick()
 
     def _tick(self):
+        self._tick_job = None
         p = self.player
         if p is None or self._closing:
             return
@@ -986,6 +1027,9 @@ class CutDialog(ctk.CTkToplevel):
         if p.buffering != self._shown_buffering:
             self._shown_buffering = p.buffering
             self.status.configure(text="Loading…" if p.buffering else "", text_color=T.MUTED)
+        if p.sound_error and not getattr(p, "_told", False):  # (the sound device stopped: the picture goes on)
+            p._told = True
+            self._flash(p.sound_error, T.WARN)
         now = time.perf_counter()
         if frame is not None or now - self._last_ui > 0.05:  # playhead / time text: with frames, ~20x a second
             self._last_ui = now
@@ -1008,9 +1052,12 @@ class CutDialog(ctk.CTkToplevel):
                 self._flash(f"{lost}. Press Play to try again.", T.WARN)
             return
         # wake up right when the next frame is due instead of polling on a fixed beat
-        self.after(max(1, min(15, int(p.next_due_in() * 1000))), self._tick)
+        self._tick_job = self.after(max(1, min(15, int(p.next_due_in() * 1000))), self._tick)
 
     def stop(self):
+        if self._tick_job is not None:  # (one tick chain only: play() after stop() starts its own)
+            self.after_cancel(self._tick_job)
+            self._tick_job = None
         self._cancel_pending_play()
         self._drop_next()
         if self.player is not None:
@@ -1081,6 +1128,8 @@ class CutDialog(ctk.CTkToplevel):
         for part in (self.frames, self.tiles, self.audio):
             if part is not None:
                 part.close()
+        if self.src is not None:
+            self.src.close()  # (the relay lets go of its streams, and the Source with them)
         if getattr(self, "_fallback_path", None):
             M.remove_later(self._fallback_path)
         self.app.save()  # remembers the preview volume

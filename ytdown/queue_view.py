@@ -7,6 +7,7 @@ field over the name while you edit it, and the themed popup menus of the dropdow
 """
 
 import os
+import re
 import subprocess
 import time
 import tkinter as tk
@@ -60,6 +61,8 @@ class Item:
         self.final_name = ""  # name.ext it will really be saved as
         self.reviewing = False  # part of the "name problems" view the user asked to fix by hand
         self.cut = None  # engine.Cut: keep only part of the video
+        self.work_outdir = ""  # the save folder its download started in (where its partial download is kept)
+        self.stream = None  # (an imported row: its stream link's key and Referer, see queue_store.from_dict)
         self.card = None  # a CardHandle while the item is on screen
         self.name_undo = []  # earlier names, for Ctrl+Z in the name field
         self.name_redo = []
@@ -160,10 +163,13 @@ def chapters_label(s):
     return "Chapters" if inside else "No chapters"
 
 
-def chapters_menu(s, changed):
+def chapters_menu(s, changed, allowed=None):
     """The Chapters menu (cards and defaults): in the file or not, and a chapters file in one of the formats.
-    changed() is called after a choice."""
+    changed() is called after a choice; allowed(): whether a choice may still be made (a card that started
+    downloading while the menu was open keeps what it has)."""
     def pick(**kw):
+        if allowed is not None and not allowed():
+            return
         for k, v in kw.items():
             setattr(s, k, v)
         changed()
@@ -268,8 +274,23 @@ class VirtualQueue(tk.Frame):
             self._pending = True
             self.after_idle(self.layout)
 
+    def _follow_scaling(self):
+        """Moved to a screen with other display scaling (100 % / 125 %…): the cards are drawn at the new size, as
+        the rest of the window is (screen_moves rescales the widgets)."""
+        s = ctk.ScalingTracker.get_widget_scaling(self.app.root)
+        if abs(s - self.s) < 1e-6:
+            return
+        self.s = s
+        for font, size in ((self.f_title, 15), (self.f_text, 13), (self.f_index, 14), (self.f_small, 12),
+                           (self.f_pill, 12)):
+            font.configure(size=-self.px(size))
+        self._fit_cache.clear()
+        self._icon_photos.clear()
+        self.photos.clear()  # (thumbnails are made at the card's pixel size)
+
     def layout(self):
         self._pending = False
+        self._follow_scaling()
         self.rows = self.app.items if self.filter is None else [it for it in self.app.items if self.filter(it)]
         vh = self.view_height()
         total = self.total_height()
@@ -517,7 +538,8 @@ class VirtualQueue(tk.Frame):
         if E.is_stream_link(it.url) and it.status not in ("downloading", "processing", "queued"):
             rows += [None, {"label": "Stream key and Referer…",
                             "command": lambda: self.after(10, lambda: self.app.edit_stream(it))}]
-        rows += [None, {"label": "Open in browser", "command": lambda: webbrowser.open(it.url)}]
+        if re.match(r"https?://", it.url or "", re.I):  # (a link only: an imported file may hold anything)
+            rows += [None, {"label": "Open in browser", "command": lambda: webbrowser.open(it.url)}]
         PopupMenu(self.app.root, rows, e.x_root, e.y_root)
 
     def _thumb_rows(self, it):
@@ -690,7 +712,9 @@ class VirtualQueue(tk.Frame):
                 self.photos.popitem(last=False)
             if url in self.visible_urls:
                 self.schedule()
-        self.app.thumbs.request(url, (tw, th), got, radius=self.px(8), wanted=lambda u=url: u in self.visible_urls)
+        # (local: only the picture the user chose is opened from disk; a site's thumbnail must be a web address)
+        self.app.thumbs.request(url, (tw, th), got, radius=self.px(8), wanted=lambda u=url: u in self.visible_urls,
+                                local=bool(it.settings is not None and it.settings.thumb and url == it.settings.thumb))
         return None
 
     # ---- input -----------------------------------------------------------------------------
@@ -728,7 +752,13 @@ class VirtualQueue(tk.Frame):
             self.after(10, lambda: app.download_now(it))  # after this click (a name question may open)
         elif action == "open":
             if it.path and os.path.exists(it.path):
-                os.startfile(it.path)
+                try:
+                    os.startfile(it.path)
+                except OSError as ex:  # (no app for this kind of file)
+                    app.log("warn", f"Couldn't open {os.path.basename(it.path)}",
+                            f"{ex.strerror or ex}. Show in folder opens its folder.")
+            elif it.path:
+                app.log("warn", f"{os.path.basename(it.path)} isn't there any more", "it was moved or deleted")
         elif action == "folder":
             if it.path and os.path.exists(it.path):
                 subprocess.Popen(["explorer", "/select,", os.path.normpath(it.path)])
@@ -781,12 +811,15 @@ class VirtualQueue(tk.Frame):
         if box is None:
             return
         rx, ry = self.canvas.winfo_rootx(), self.canvas.winfo_rooty()
-        menu = PopupMenu(self.app.root, chapters_menu(it.settings, self.schedule), int(rx + box[0]),
+        menu = PopupMenu(self.app.root, chapters_menu(it.settings, self.schedule,
+                                                      lambda: self.app.can_edit(it, "Chapters")), int(rx + box[0]),
                          int(ry + box[3] + self.px(4)), min_width=int(box[2] - box[0]),
                          flip_y=int(ry + box[1] - self.px(4)))
         menu._card_dd = (it.uid, "chapters")
 
     def _choose(self, it, key, v):
+        if not self.app.can_edit(it, "Choice"):
+            return
         s = it.settings
         if key == "mode":
             s.mode = v
@@ -838,7 +871,8 @@ class VirtualQueue(tk.Frame):
     def _entry_written(self, *_):
         if getattr(self, "_setting", False) or self.editing is None:
             return
-        it, new = self.editing, self.entry_var.get()
+        # (a Backspace next to an emoji leaves half of it in Tk's box: not kept, it can't be saved)
+        it, new = self.editing, E.clean_text(self.entry_var.get())
         if new == it.filename:
             return
         now = time.monotonic()

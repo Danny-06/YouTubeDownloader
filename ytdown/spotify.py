@@ -13,10 +13,15 @@ import html as _html
 import json
 import re
 import threading
+import time
 import unicodedata
 
-LINK = re.compile(r"(?:https?://(?:open|play)\.spotify\.com/(?:intl-[a-z]{2}(?:-[a-z]{2,4})?/)?(?:embed/)?|spotify:)"
-                  r"(track|album|playlist|artist)[/:]([A-Za-z0-9]{10,40})", re.I)
+LINK = re.compile(r"(?:https?://(?:open|play)\.spotify\.com/(?:intl-[a-z]{2}(?:-[a-z]{2,4})?/)?(?:embed/)?"
+                  r"(?:user/[^/?#]+/)?|spotify:(?:user:[^:]+:)?)"
+                  r"(track|album|playlist|artist|episode|show)[/:]([A-Za-z0-9]{10,40})", re.I)
+SHORT = re.compile(r"https?://(?:spotify\.link|spoti\.fi)/\S+", re.I)  # share links that lead to open.spotify.com
+PODCAST = ("episode", "show")
+PODCAST_ERROR = "Spotify podcasts (episodes and shows) can't be downloaded: only tracks, albums, playlists and artists."
 _EMBED = "https://open.spotify.com/embed/{kind}/{id}"
 _PAGE = "https://open.spotify.com/{kind}/{id}"
 _SPCLIENT = "https://spclient.wg.spotify.com/playlist/v2/playlist/{id}"
@@ -35,6 +40,29 @@ def parse(url):
     """(kind, id) of a Spotify link or spotify: URI ('track', 'album', 'playlist', 'artist'), or (None, None)."""
     m = LINK.search(url or "")
     return (m.group(1).lower(), m.group(2)) if m else (None, None)
+
+
+def resolve(url):
+    """A spotify.link / spoti.fi share link: the open.spotify.com link it leads to (one request). Other links as
+    they are."""
+    if not isinstance(url, str) or not SHORT.match(url.strip()) or parse(url)[0]:
+        return url
+    import yt_dlp
+    from yt_dlp.networking import Request
+
+    try:
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True}) as ydl:
+            with ydl.urlopen(Request(url.strip(), headers={"User-Agent": _BROWSER})) as r:
+                final = r.url
+                page = "" if parse(final)[0] else r.read(200000).decode("utf-8", "replace")
+    except Exception as ex:
+        raise SpotifyError(f"Couldn't open the Spotify share link: {ex}")
+    if parse(final)[0]:
+        return final
+    m = LINK.search(page)  # (some share pages say where they lead instead of redirecting)
+    if m:
+        return _PAGE.format(kind=m.group(1).lower(), id=m.group(2))
+    raise SpotifyError("This Spotify share link doesn't lead to a track, an album, a playlist or an artist.")
 
 
 def canonical(url):
@@ -205,9 +233,11 @@ def track(tid):
 
 
 def collection(url):
-    """An album, playlist or artist: {title, owner, kind, tracks: [{id, title, artists, duration, number}]}.
-    Raises SpotifyError."""
-    kind, cid = parse(url)
+    """An album, playlist or artist: {title, owner, kind, cover, note, tracks: [{id, title, artists, duration, number,
+    cover}]}. note: what's missing ('' when nothing). Raises SpotifyError."""
+    kind, cid = parse(resolve(url))
+    if kind in PODCAST:
+        raise SpotifyError(PODCAST_ERROR)
     if kind not in ("album", "playlist", "artist"):
         raise SpotifyError("This Spotify link isn't an album, a playlist or an artist.")
     entity, props = _entity(_next_data(_get(_EMBED.format(kind=kind, id=cid))))
@@ -215,7 +245,8 @@ def collection(url):
     owner = entity.get("subtitle") or ""
     if isinstance(owner, list):
         owner = ", ".join(x.get("name", "") for x in owner if isinstance(x, dict))
-    cover = _cover(entity) if kind == "album" else None
+    picture = _cover(entity)  # (an album's cover, a playlist's or artist's picture)
+    cover = picture if kind == "album" else None
     date = _date(entity) if kind == "album" else ""
     tracks, seen = [], set()
     for n, row in enumerate(entity.get("trackList") or [], 1):
@@ -231,24 +262,40 @@ def collection(url):
              "artists": _artists(row) or ([owner] if kind == "album" and owner else []),
              "duration": duration / 1000 if isinstance(duration, (int, float)) and duration > 1000 else duration,
              "number": n if kind == "album" else None, "playable": row.get("isPlayable", True) is not False}
-        tracks.append(t)
         _remember(tid, title=t["title"], artists=t["artists"], duration=t["duration"],
                   **({"album": title, "cover": cover, "date": date, "number": n} if kind == "album" else {}))
+        with _known_lock:
+            t["cover"] = (_known.get(tid) or {}).get("cover") or picture
+        tracks.append(t)
+    note = ""
     if kind == "playlist":
-        tracks += _more_playlist_tracks(cid, _token(props), seen)
-    return {"title": title, "owner": owner, "kind": kind, "tracks": tracks}
+        more = _more_playlist_tracks(cid, _token(props), seen)
+        if more is None:
+            if len(tracks) >= EMBED_MAX:
+                note = (f"Spotify showed only the first {len(tracks)} tracks of this playlist: the rest couldn't be "
+                        "read.")
+        else:
+            for t in more:
+                t.setdefault("cover", picture)
+            tracks += more
+            if any(not t["title"] for t in more):
+                note = "Some tracks' names couldn't be read from Spotify (shown as Unknown track)."
+    return {"title": title, "owner": owner, "kind": kind, "cover": picture, "note": note, "tracks": tracks}
+
+
+EMBED_MAX = 100  # tracks a playlist's embed page lists
 
 
 def _more_playlist_tracks(pid, token, seen):
     """The embed page lists a playlist's first 100 tracks: the rest come from Spotify's playlist API (with the
-    page's anonymous token), each track's name from its own embed page."""
+    page's anonymous token), each track's name from its own embed page. None when the list can't be read."""
     if not token:
-        return []
+        return None
     try:
         data = json.loads(_get(_SPCLIENT.format(id=pid), headers={"Authorization": f"Bearer {token}",
                                                                  "Accept": "application/json"}))
     except Exception:
-        return []
+        return None
     ids = []
     for item in ((data.get("contents") or {}).get("items") or []):
         m = re.match(r"spotify:track:(\w+)", (item or {}).get("uri") or "")
@@ -260,12 +307,15 @@ def _more_playlist_tracks(pid, token, seen):
     import concurrent.futures as cf
 
     def one(tid):
-        try:
-            t = track(tid)
-            return {"id": tid, "title": t["title"], "artists": t["artists"], "duration": t["duration"],
-                    "number": None, "playable": True}
-        except Exception:
-            return {"id": tid, "title": "", "artists": [], "duration": None, "number": None, "playable": True}
+        for attempt in range(2):  # (a second try after a pause: Spotify answers 429 to many reads at once)
+            try:
+                t = track(tid)
+                return {"id": tid, "title": t["title"], "artists": t["artists"], "duration": t["duration"],
+                        "number": None, "playable": True, **({"cover": t["cover"]} if t.get("cover") else {})}
+            except Exception:
+                if attempt == 0:
+                    time.sleep(2)
+        return {"id": tid, "title": "", "artists": [], "duration": None, "number": None, "playable": True}
     with cf.ThreadPoolExecutor(4) as pool:
         return list(pool.map(one, ids))
 
@@ -444,6 +494,8 @@ def candidates(t, entries):
         # the label's own song by the artist: the single of an album track is often a few seconds longer
         trusted = close and (own_channel or topic) or bool(e.get("catalog") and own_channel and off is not None
                                                             and off <= CATALOG_SLACK)
+        if not duration:  # (Spotify didn't give the length: the artist's or label's own upload is the safe pick)
+            trusted = bool(own_channel or topic)
         # the album tells the studio recording from a live or compilation take of the same length
         other_album = bool(e.get("album") and t.get("album") and not _same_album(e["album"], t["album"]))
         pool.append(((lacks, not trusted, other_album, off if off is not None else 99, rank), e))

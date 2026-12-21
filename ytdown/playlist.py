@@ -13,7 +13,7 @@ from PIL import ImageTk
 
 from . import engine as E
 from . import theme as T
-from .widgets import PopupMenu, button, center_on, click_anywhere, prepare_dialog, show_dialog
+from .widgets import PopupMenu, after_for, button, center_on, click_anywhere, prepare_dialog, show_dialog
 
 ROW_H = 70  # logical px (scaled for the display)
 THUMB = (96, 54)
@@ -34,7 +34,9 @@ class PlaylistList(tk.Frame):
         self.all = entries
         self.view = list(entries)
         self.hover = None
+        self.wheel_rest = 0.0  # a wheel step smaller than a row, carried to the next one
         self.photos = {}  # entry index -> PhotoImage
+        self.bind("<Destroy>", lambda e: self.photos.clear() if e.widget is self else None, add="+")
         self.visible = set()
         self._redraw_pending = False
         self.font_title = tkfont.Font(family=T.FAMILY, size=-self.px(15))
@@ -84,8 +86,26 @@ class PlaylistList(tk.Frame):
             self._redraw_pending = True
             self.after_idle(self.redraw)
 
+    def _follow_scaling(self):
+        """The dialog was moved to a screen with other scaling: sizes and fonts follow it."""
+        try:
+            s = ctk.ScalingTracker.get_widget_scaling(self.dialog)
+        except (KeyError, tk.TclError):
+            return
+        if s == self.s:
+            return
+        self.s = s
+        for font, size in ((self.font_title, 15), (self.font_meta, 12), (self.font_pill, 12), (self.font_check, 14),
+                           (self.font_link, 13), (self.font_link_u, 13)):
+            font.configure(size=-self.px(size))
+        self.canvas.configure(yscrollincrement=self.px(22))
+        total = len(self.view) * self.px(ROW_H)
+        self.canvas.configure(scrollregion=(0, 0, self.canvas.winfo_width(), max(total, self.canvas.winfo_height())))
+        self.photos.clear()  # drawn for the old size
+
     def redraw(self):
         self._redraw_pending = False
+        self._follow_scaling()
         c = self.canvas
         c.delete("row")
         self.link_boxes = {}
@@ -220,7 +240,11 @@ class PlaylistList(tk.Frame):
         PopupMenu(self.dialog, rows, event.x_root, event.y_root)
 
     def wheel(self, event):
-        self.canvas.yview_scroll(int(-event.delta / 120 * 3), "units")
+        self.wheel_rest += -event.delta / 120 * 3
+        steps = int(self.wheel_rest)  # towards zero; the rest waits for the next small step
+        self.wheel_rest -= steps
+        if steps:
+            self.canvas.yview_scroll(steps, "units")
 
 
 class PlaylistDialog(ctk.CTkToplevel):
@@ -246,7 +270,8 @@ class PlaylistDialog(ctk.CTkToplevel):
         bad = len(self.unavailable)
         meta_row = ctk.CTkFrame(wrap, fg_color="transparent")
         meta_row.grid(row=1, column=0, sticky="new", pady=(2, 12))
-        meta = [playlist.channel, f"{len(playlist.entries)} videos"]
+        cut = len(playlist.entries) == E.PLAYLIST_MAX and not all(e.youtube for e in playlist.entries)
+        meta = [playlist.channel, f"Showing the first {E.PLAYLIST_MAX} videos" if cut else f"{len(playlist.entries)} videos"]
         ctk.CTkLabel(meta_row, text=" · ".join(m for m in meta if m), font=T.font(13), text_color=T.MUTED,
                      anchor="w").pack(side="left")
         if bad:
@@ -348,7 +373,7 @@ class PlaylistDialog(ctk.CTkToplevel):
         self.count.configure(text=f"✓  {text}", text_color=T.SUCCESS)
         if getattr(self, "_flash_job", None):
             self.after_cancel(self._flash_job)
-        self._flash_job = self.after(1800, self.update_count)
+        self._flash_job = after_for(self, 1800, self.update_count)
 
     def toggle(self, entry):
         if entry.unavailable:
