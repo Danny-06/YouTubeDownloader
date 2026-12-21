@@ -1,0 +1,904 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>YouTube Downloader for Android: screens</title>
+<!--
+  The phone screens of docs/ANDROID_PLAN.md, drawn at real size: every frame is 360 x 800 dp and 1 dp = 1 CSS px.
+  Colours are ytdown/theme.py's, the words are the desktop app's, the font is Android's Roboto.
+
+  Open this file in a browser to see every screen.   One screen alone: index.html?s=queue   (ids: see SHOTS below)
+  Pictures:  chrome-headless-shell --headless --hide-scrollbars --force-device-scale-factor=2
+             --window-size=360,800 --screenshot=queue.png "file:///.../index.html?s=queue"
+-->
+<style>
+@font-face{font-family:Roboto;font-weight:400;src:url(fonts/Roboto-Regular.ttf)}
+@font-face{font-family:Roboto;font-weight:500;src:url(fonts/Roboto-Medium.ttf)}
+*{box-sizing:border-box;margin:0;padding:0}
+html{background:#0b0c0f}
+body{font-family:Roboto,"Segoe UI",sans-serif;padding:32px;color:#ececf1}
+button{font:inherit;color:inherit;background:none;border:0}
+#board{display:flex;flex-wrap:wrap;gap:36px 40px;align-items:flex-start}
+.shot{width:360px;flex:none}
+.cap{height:52px}
+.cap b{display:block;font:500 15px/20px Roboto;color:#ececf1}
+.cap span{display:block;font:400 12px/16px Roboto;color:#989aa4}
+body.single{padding:0}
+body.single .cap{display:none}
+body.single .phone{border-radius:0;box-shadow:none}
+
+/* ---- the app's colours (ytdown/theme.py) ------------------------------------------------ */
+.dark{--bg:#141519;--surface:#1d1e23;--field:#272930;--field-hover:#30333b;--border:#2b2d34;--border-strong:#3a3d45;
+  --text:#ececf1;--muted:#989aa4;--faint:#5b5e67;--accent:#5865f2;--accent-text:#99a1ff;
+  --success:#4cc38a;--warn:#e5ad3c;--error:#f26b6b;
+  --accent-bg:#262b4d;--success-bg:#1a3024;--warn-bg:#352a17;--error-bg:#3b1f21;--neutral-bg:#2a2c33;
+  --scrim:rgba(0,0,0,.58);--shadow:rgba(0,0,0,.5)}
+.light{--bg:#f4f5f8;--surface:#ffffff;--field:#eef0f4;--field-hover:#e3e6ed;--border:#e3e5ea;--border-strong:#d3d6dc;
+  --text:#16171b;--muted:#686c75;--faint:#a6a9b0;--accent:#5865f2;--accent-text:#4752c4;
+  --success:#1c8a4b;--warn:#a86a0c;--error:#cf3434;
+  --accent-bg:#e8eafd;--success-bg:#e1f4e8;--warn-bg:#fbefd9;--error-bg:#fbe3e3;--neutral-bg:#eceef2;
+  --scrim:rgba(22,23,27,.45);--shadow:rgba(22,23,27,.22)}
+
+/* ---- the phone: 360 x 800 dp ------------------------------------------------------------- */
+.phone{position:relative;width:360px;height:800px;overflow:hidden;display:flex;flex-direction:column;
+  background:var(--bg);color:var(--text);font:400 14px/20px Roboto,"Segoe UI","Yu Gothic UI",sans-serif;
+  border-radius:26px;box-shadow:0 0 0 1px #30333b,0 0 0 7px #16171b,0 0 0 8px #30333b}
+.ic{flex:none;display:block}
+.mt6{margin-top:6px}.mt8{margin-top:8px}.mt10{margin-top:10px}.mt12{margin-top:12px}.mt14{margin-top:14px}
+
+/* status bar, top bar, gesture bar */
+.sb{height:28px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 18px 0 22px;
+  font:500 12px/1 Roboto;letter-spacing:.2px}
+.sb .r{display:flex;gap:6px;align-items:center}
+.ab{height:56px;flex:none;display:flex;align-items:center;padding:0 4px 0 16px;gap:10px}
+.ab img{width:28px;height:28px;flex:none}
+.ab h1{flex:1;min-width:0;font:500 17px/24px Roboto;white-space:nowrap}
+.ab.sub{padding-left:4px;gap:2px}
+.ab.sub h1{font-size:18px}
+.ab .tt{flex:1;min-width:0;padding-right:12px}
+.ab .tt b{display:block;font:500 16px/20px Roboto}
+.ab .tt span{display:block;font-size:12px;line-height:16px;color:var(--muted);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+.ib{width:48px;height:48px;flex:none;display:grid;place-items:center;border-radius:24px;color:var(--text)}
+.ib.n{width:40px}
+.nav{position:absolute;left:50%;bottom:9px;width:108px;height:4px;margin-left:-54px;border-radius:2px;
+  background:var(--text);opacity:.7;z-index:9}
+
+/* buttons: the desktop's four kinds */
+.btn{height:40px;padding:0 14px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  font-size:14px;white-space:nowrap;flex:none}
+.btn.pri{background:var(--accent);color:#fff;font-weight:500}
+.btn.sec{background:var(--field);color:var(--text)}
+.btn.gho{color:var(--muted)}
+.btn.dan{color:var(--error)}
+.btn.dan.on{background:var(--error-bg)}
+.btn.red{background:var(--field);color:var(--error)}
+.btn.busy{background:var(--accent-bg);color:var(--accent-text)}
+.btn.off{color:var(--faint)}
+.btn.pri.off{background:var(--field);color:var(--faint)}
+.btn.s36{height:36px;padding:0 12px}
+.btn.s48{height:48px;border-radius:10px;font-size:15px;padding:0 16px}
+.btn.wide{display:flex;width:100%}
+.grow,.btn.grow{flex:1;min-width:0}
+.tb{height:36px;padding:0 10px;border-radius:8px;display:inline-flex;align-items:center;gap:4px;font-size:13px;
+  color:var(--muted);white-space:nowrap;flex:none}
+.tb.acc{color:var(--accent-text)}
+.tb.off{color:var(--faint)}
+.tb i{font-style:normal;font-size:11px;line-height:18px;min-width:18px;height:18px;border-radius:9px;padding:0 5px;
+  margin-left:3px;text-align:center;background:var(--neutral-bg);color:var(--muted)}
+
+/* fields, dropdowns, switches of several, check boxes */
+.fld{height:48px;border-radius:10px;background:var(--field);display:flex;align-items:center;gap:8px;padding:0 12px;
+  font-size:14px;min-width:0}
+.fld span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fld.ph{color:var(--muted)}
+.fld.ctr{justify-content:center;font-size:15px}
+.fld.lab{justify-content:space-between;font-size:15px}
+.fld.lab em{font-style:normal;font-size:12px;color:var(--muted)}
+.lbl{font-size:12px;line-height:16px;color:var(--muted);margin-bottom:4px}
+.dd{height:48px;border-radius:10px;background:var(--field);display:flex;align-items:center;gap:8px;
+  padding:0 10px 0 12px;font-size:14px;min-width:0}
+.dd>span:not(.tile){flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dd .ic{color:var(--muted)}
+.seg{display:flex;height:44px;padding:3px;gap:2px;border-radius:10px;background:var(--field)}
+.seg.s40{height:40px}
+.seg span{flex:1;display:grid;place-items:center;border-radius:8px;font-size:13px;white-space:nowrap}
+.seg span.on{background:var(--accent);color:#fff;font-weight:500}
+.seg.g2{display:grid;grid-template-columns:1fr 1fr;height:auto}  /* four modes: two rows, the names in full */
+.seg.g2 span{height:38px}
+.cb{width:20px;height:20px;flex:none;border-radius:5px;border:2px solid var(--border-strong);display:grid;
+  place-items:center;color:#fff}
+.cb.on{background:var(--accent);border-color:var(--accent)}
+.cb.no{border-color:var(--border);background:var(--field)}
+.two{display:flex;gap:8px}
+.help{font-size:12px;line-height:16px;color:var(--muted)}
+
+/* the link row */
+.add{flex:none;margin:0 12px;padding:8px;background:var(--surface);border:1px solid var(--border);border-radius:14px;
+  display:flex;gap:8px}
+
+/* the queue's heading */
+.qh{height:44px;flex:none;display:flex;align-items:center;padding:0 2px 0 16px}
+.qh h2{font:500 16px/22px Roboto}
+.qh .n{flex:1;margin-left:8px;font-size:13px;color:var(--muted);white-space:nowrap}
+
+/* the list and its cards */
+.list{flex:1;min-height:0;overflow:hidden;padding:0 12px;display:flex;flex-direction:column;gap:8px}
+.card{position:relative;flex:none;background:var(--surface);border:1px solid var(--border);border-radius:12px;
+  padding:10px 10px 12px;overflow:hidden}
+.card .top{display:flex;gap:12px}
+.card .col{flex:1;min-width:0;height:64px;display:flex;flex-direction:column}
+.card .ti{font:500 15px/20px Roboto;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+  overflow:hidden}
+.card .me{margin-top:auto;height:22px;display:flex;align-items:center;gap:8px}
+.card .me .i{flex:1;min-width:0;display:flex;font-size:13px;color:var(--muted);white-space:nowrap}
+.card .me .i .c{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.card .me .i .d{flex:none;white-space:pre}
+.card .al{margin-top:8px;display:flex;gap:6px;font-size:12px;line-height:16px}
+.card .al.err{color:var(--error)}
+.card .al.wrn{color:var(--warn)}
+.card .al .ic{margin-top:1px}
+.card .rw{margin-top:8px;display:flex;align-items:center;gap:8px}
+.card .rw .nt{font-size:13px;color:var(--muted);padding:0 4px}
+.card .rw .sq{width:40px;padding:0}
+.chip{flex:1;min-width:0;height:40px;border-radius:8px;background:var(--field);display:flex;align-items:center;
+  gap:6px;padding:0 8px 0 12px;font-size:13px}
+.chip span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip .ic{color:var(--muted)}
+.dt{flex:1;min-width:0;display:flex;font-size:13px;line-height:18px;color:var(--muted)}
+.dt .e{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dt .f{flex:none;white-space:pre}
+.bar{position:absolute;left:10px;right:10px;bottom:4px;height:4px}
+.bar i{display:block;height:100%;border-radius:2px;background:var(--accent)}
+.bar i.ok{background:var(--success)}
+.bar i.err{background:var(--error)}
+
+/* thumbnails: the site's tile, what will be saved, the place in a playlist */
+.th{position:relative;flex:none;border-radius:8px;overflow:hidden;background:#0c0d12}
+.th .cover{position:absolute;top:0;bottom:0;left:50%;aspect-ratio:1;transform:translateX(-50%)}
+.th .blur{position:absolute;inset:-12px;filter:blur(10px) brightness(.45)}
+.tile{position:absolute;left:4px;top:4px;width:18px;height:18px;border-radius:5px;display:grid;place-items:center;
+  color:#fff;font:500 9px/1 Roboto;flex:none}
+.tile svg{width:100%;height:100%;display:block;color:#fff}
+.tile.inl{position:static;width:22px;height:22px;border-radius:6px;font-size:10px;
+  box-shadow:0 0 0 1px rgba(255,255,255,.14)}
+.tile.big{position:static;width:32px;height:32px;border-radius:9px;font-size:14px}
+.s-youtube{background:rgb(255,0,51)}.s-x{background:rgb(15,15,15)}
+.s-instagram{background:linear-gradient(45deg,#fec44a,#f7543d 35%,#d62976 65%,#783cd6)}
+.s-spotify{background:rgb(30,185,84)}.s-tiktok{background:rgb(16,16,20)}.s-facebook{background:rgb(24,119,242)}
+.s-soundcloud{background:rgb(255,85,0)}.s-twitch{background:rgb(145,70,255)}
+.mb{position:absolute;left:4px;bottom:4px;height:18px;padding:0 5px;border-radius:5px;background:rgba(12,13,18,.84);
+  display:flex;align-items:center;gap:4px;color:#fff}
+.ix{position:absolute;right:4px;bottom:4px;height:18px;padding:0 6px;border-radius:5px;background:rgba(12,13,18,.84);
+  color:#fff;font:500 11px/18px Roboto}
+.ix.top{right:auto;bottom:auto;left:4px;top:4px}
+/* stand-in pictures */
+.th-watch{background:radial-gradient(circle at 50% 54%,#f6e2b6 0 19%,#c08a3e 20% 24%,#3a2a18 25% 27%,transparent 28%),
+  linear-gradient(135deg,#2b2118,#57402a)}
+.th-lofi{background:radial-gradient(circle at 72% 30%,#ffe6b0 0 9%,transparent 10%),
+  linear-gradient(180deg,#2a1e4f 0%,#6a3d8f 48%,#f08a7b 100%)}
+.th-bay{background:radial-gradient(circle at 50% 56%,#fff1c9 0 9%,transparent 10%),
+  linear-gradient(180deg,#ffb36b 0%,#f2735c 40%,#8a3f78 60%,#1f2a52 61%,#141c3c 100%)}
+.th-night{background:radial-gradient(circle at 30% 70%,#ff8fa3 0 12%,transparent 34%),
+  linear-gradient(135deg,#0d1b3a,#3a1c71 55%,#d76d77)}
+.th-food{background:radial-gradient(circle at 34% 60%,#ffd27a 0 17%,transparent 18%),
+  radial-gradient(circle at 68% 42%,#e2574c 0 13%,transparent 14%),linear-gradient(135deg,#3b2a1f,#7a4a2a)}
+.th-gear{background:radial-gradient(circle at 36% 50%,transparent 0 9%,#d9c08a 10% 20%,transparent 21%),
+  radial-gradient(circle at 66% 48%,transparent 0 6%,#a9b6c4 7% 14%,transparent 15%),linear-gradient(135deg,#1c3b4a,#2f6f7e)}
+.th-none{background:var(--field)}
+
+/* status pills */
+.pill{flex:none;height:22px;padding:0 9px;border-radius:11px;font:500 12px/22px Roboto;white-space:nowrap}
+.p-ready,.p-fetching{color:var(--muted);background:var(--neutral-bg)}
+.p-queued,.p-downloading,.p-processing{color:var(--accent-text);background:var(--accent-bg)}
+.p-done{color:var(--success);background:var(--success-bg)}
+.p-failed,.p-unavailable{color:var(--error);background:var(--error-bg)}
+.p-blocked,.p-cancelled{color:var(--warn);background:var(--warn-bg)}
+
+/* the bottom bar: summary, Download all, Cancel; pulled up it shows the Activity log */
+.bb{flex:none;background:var(--surface);border-top:1px solid var(--border);border-radius:16px 16px 0 0;
+  padding:0 16px 32px}
+.grip{width:44px;height:4px;border-radius:2px;background:var(--border-strong);margin:6px auto 0}
+.bb .sm{min-height:32px;display:flex;align-items:center;margin-right:-8px;flex:none}
+.bb .sm>span{flex:1;min-width:0;font-size:13px;line-height:18px;color:var(--muted)}
+.bb .dl{display:flex;gap:8px;margin-top:2px;flex:none}
+.bb.open{position:absolute;left:0;right:0;bottom:0;display:flex;flex-direction:column;
+  box-shadow:0 -14px 34px var(--shadow)}
+.bb .lh{height:36px;margin:0 -8px 2px 0;display:flex;align-items:center;flex:none}
+.bb .lh span{flex:1;font-size:13px;color:var(--muted)}
+.bb.open .dl{margin-top:12px}
+.log{flex:1;min-height:0;overflow:hidden;background:var(--field);border-radius:10px;padding:6px 12px}
+.le{display:flex;gap:8px;padding:6px 0;font-size:13px;line-height:18px}
+.le time{flex:none;font-size:12px;color:var(--muted)}
+.le .d{flex:none;width:7px;height:7px;border-radius:50%;margin-top:6px}
+.d.info{background:var(--accent-text)}.d.ok{background:var(--success)}.d.warn{background:var(--warn)}
+.d.error{background:var(--error)}
+.le .x{flex:1;min-width:0}
+.le .x small{display:block;font-size:12px;line-height:16px;color:var(--muted);overflow-wrap:anywhere}
+
+/* sheets and menus */
+.scrim{position:absolute;inset:0;background:var(--scrim)}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:var(--surface);border-radius:20px 20px 0 0;
+  padding:0 16px 32px}
+.sheet .grip{margin:8px auto 12px}
+.vh{display:flex;gap:12px;align-items:flex-start;margin-right:-10px}
+.vh .vt{flex:1;min-width:0}
+.vh .vt b{font:500 15px/20px Roboto;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+  overflow:hidden}
+.vh .vt span{display:block;margin-top:2px;font-size:12px;line-height:16px;color:var(--muted)}
+.fr{display:flex;align-items:center;gap:8px}
+.fr .ext{font-size:14px;color:var(--muted)}
+.rows{border-bottom:1px solid var(--border)}
+.sr{height:48px;display:flex;align-items:center;gap:12px;border-top:1px solid var(--border);font-size:14px}
+.sr>.ic{color:var(--muted)}
+.sr .v{flex:1;min-width:0;text-align:right;font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+.sr .v.on{color:var(--accent-text)}
+.sr.no{color:var(--faint)}
+.sr.no>.ic,.sr.no .v{color:var(--faint)}
+.acts{display:flex;gap:8px;margin-top:12px;align-items:center}
+.menu{position:absolute;background:var(--surface);border:1px solid var(--border-strong);border-radius:12px;
+  padding:6px 0;box-shadow:0 12px 32px var(--shadow);z-index:5}
+.mi{height:48px;display:flex;align-items:center;gap:12px;padding:0 16px;font-size:14px;white-space:nowrap}
+.mi .k{margin-left:auto}
+.mi.on{color:var(--accent-text)}
+.menu hr{border:0;border-top:1px solid var(--border);margin:4px 0}
+
+/* pages: Defaults, Choose videos, Cut */
+.pg{flex:1;min-height:0;overflow:hidden;padding:4px 16px 0}
+.pn{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:14px}
+.ck{min-height:48px;display:flex;align-items:center;gap:12px;font-size:14px;line-height:18px}
+.path{font-size:14px;line-height:20px}
+.ft{position:absolute;left:0;right:0;bottom:0;padding:8px 16px 32px;background:var(--surface);
+  border-top:1px solid var(--border);display:flex;gap:8px;align-items:center}
+.ft.col{display:block}
+.ft .fs{font-size:13px;line-height:18px;color:var(--muted);margin-bottom:6px}
+.pm{padding:0 16px;font-size:13px;line-height:18px;color:var(--muted)}
+.pm .w{display:flex;align-items:center;color:var(--warn)}
+.pm .w span{flex:1}
+.px{padding:0 12px}
+.pa{display:flex;gap:8px;padding:8px 12px 6px}
+.pl{flex:1;min-height:0;overflow:hidden;border-top:1px solid var(--border)}
+.pr{height:68px;display:flex;align-items:center;gap:10px;padding:0 12px 0 2px;border-bottom:1px solid var(--border)}
+.pr .cw{width:44px;height:48px;flex:none;display:grid;place-items:center}
+.pr .pt{flex:1;min-width:0}
+.pr .pt b{font:400 14px/18px Roboto;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+  overflow:hidden}
+.pr .pt span{display:flex;align-items:center;gap:6px;margin-top:2px;font-size:12px;line-height:16px;
+  color:var(--muted)}
+.pr.no .pt b{color:var(--muted)}
+.pv{position:relative;flex:none;width:360px;height:202px;background:#000}
+.pv .fr2{position:absolute;inset:0 0 0 0}
+.pv .tm{position:absolute;left:10px;bottom:10px;height:24px;padding:0 8px;border-radius:6px;
+  background:rgba(12,13,18,.84);color:#fff;font:500 13px/24px Roboto}
+.tp{flex:none;display:flex;gap:6px;padding:8px 16px 0}
+.tp .btn{height:44px;padding:0;width:44px}
+.tp .btn.pri{width:auto;flex:1;font-size:15px}
+.tp .btn.sel{background:var(--accent-bg);color:var(--accent-text)}
+.tl{flex:none;margin:10px 12px 0;background:var(--surface);border:1px solid var(--border);border-radius:12px;
+  padding:6px 0 2px}
+.tl svg{display:block}
+.zm{display:flex;align-items:center;padding:0 4px 0 12px;height:32px}
+.zm>span{font-size:12px;color:var(--muted);margin-right:2px}
+.zm .hint{margin-left:auto;margin-right:8px;color:var(--faint)}
+.ce{flex:none;display:flex;gap:8px;padding:8px 16px 0}
+.ce .cc{flex:1;min-width:0}
+.ce .fld{height:40px}
+.ce .two{gap:6px;margin-top:6px}
+.ce .btn{height:36px;padding:0 8px;flex:1;font-size:13px}
+.rs{flex:none;padding:6px 16px 0;font-size:13px;line-height:18px;color:var(--muted)}
+.rs b{font-weight:500;color:var(--text)}
+.po{flex:none;display:flex;align-items:center;gap:8px;padding:8px 16px 0}
+.po .seg{height:36px;width:128px;flex:none}
+.pe{flex:none;padding:6px 16px 0}
+.sh b{display:block;font:500 18px/24px Roboto}
+.sh span{display:block;font-size:12px;line-height:16px;color:var(--muted);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+.lang{background:var(--field);border-radius:10px;padding:0 12px}
+.lang .ck{min-height:44px;border-top:1px solid var(--border)}
+.lang .ck:first-child{border-top:0}
+.lang .ck em{font-style:normal;color:var(--muted)}
+
+/* the empty queue */
+.empty{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  padding:0 32px 8px;text-align:center}
+.empty .big{width:72px;height:72px;border-radius:36px;background:var(--field);display:grid;place-items:center;
+  color:var(--muted);margin-bottom:16px}
+.empty b{font:500 16px/22px Roboto}
+.empty p{margin-top:6px;font-size:13px;line-height:19px;color:var(--muted)}
+.empty .sites{display:flex;gap:8px;margin-top:18px;align-items:center}
+.empty .sites span.more{font-size:12px;color:var(--muted);margin-left:2px}
+
+/* long press, Chapters, file names, Sign-ins, stream link, guide, About, the notification */
+.pressrows{margin:10px -16px -8px;border-top:1px solid var(--border);padding-top:4px}
+.radio{width:20px;height:20px;flex:none;border-radius:50%;border:2px solid var(--border-strong);display:grid;
+  place-items:center}
+.radio.on{border-color:var(--accent)}
+.radio.on::after{content:"";width:10px;height:10px;border-radius:50%;background:var(--accent)}
+.ck.s44{min-height:44px}
+.fld.s40{height:40px}
+.sheet hr{border:0;border-top:1px solid var(--border);margin:4px 0}
+.txt{font-size:13px;line-height:18px;color:var(--muted)}
+.sh b.wrap{font-size:17px;line-height:22px}
+.namebox{background:var(--field);border-radius:10px;padding:2px 12px}
+.namebox .row{padding:8px 0;border-top:1px solid var(--border);font-size:13px;line-height:18px}
+.namebox .row:first-child{border-top:0}
+.namebox .row s,.namebox .row b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.namebox .row s{text-decoration:none;color:var(--muted)}
+.namebox .row b{font-weight:500}
+.namebox .row em{display:block;font-style:normal;font-size:12px;line-height:16px;color:var(--warn)}
+.review{flex:none;margin:0 12px 8px;padding:8px 6px 6px 12px;border-radius:10px;background:var(--warn-bg)}
+.review b{display:block;font:500 13px/18px Roboto}
+.review b .ic{display:inline-block;vertical-align:-2px;margin-right:6px;color:var(--warn)}
+.review .two{margin-top:4px;gap:4px;align-items:center}
+.review .btn{font-size:13px;background:var(--surface)}
+.card .al.ok{color:var(--success)}
+.signin{padding:0 8px 0 14px}
+.signin .row{height:48px;display:flex;align-items:center;gap:12px;border-top:1px solid var(--border)}
+.signin .row:first-child{border-top:0}
+.signin .name{flex:1;min-width:0}
+.signin .state{font-size:12px;color:var(--success)}
+.signin .btn{min-width:76px}
+.s-niconico{background:rgb(60,60,60)}.s-iwara{background:rgb(0,115,128)}
+.form .lbl{margin-top:10px;font-weight:500}
+.form .under{margin-top:4px;font-size:12px;line-height:16px;color:var(--faint)}
+.guide h3{font:500 18px/24px Roboto}
+.guide h4{font:500 14px/20px Roboto;color:var(--accent-text);margin:16px 0 6px}
+.guide p{margin-bottom:10px}
+.fade{position:absolute;left:0;right:0;bottom:0;height:72px;background:linear-gradient(transparent,var(--bg) 72%)}
+.dialog{position:absolute;left:24px;right:24px;top:50%;transform:translateY(-50%);background:var(--surface);
+  border:1px solid var(--border);border-radius:16px;padding:20px 20px 16px;box-shadow:0 16px 40px var(--shadow)}
+.dialog h3{font:500 17px/24px Roboto}
+.dialog p{margin-top:10px;font-size:13px;line-height:19px;color:var(--muted)}
+.notif{position:absolute;left:8px;right:8px;top:36px;background:var(--surface);border:1px solid var(--border);
+  border-radius:24px;padding:14px 16px 6px;box-shadow:0 12px 32px var(--shadow)}
+.notif .head{display:flex;align-items:center;gap:8px;font-size:12px;line-height:16px;color:var(--muted)}
+.notif .head img{width:18px;height:18px}
+.notif b{display:block;margin-top:8px;font:500 14px/20px Roboto;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+.notif p{font-size:13px;line-height:18px;color:var(--muted)}
+.notif .track{height:4px;border-radius:2px;background:var(--field);margin-top:10px;overflow:hidden}
+.notif .track i{display:block;height:100%;background:var(--accent)}
+.notif .foot{display:flex;align-items:center;margin:4px -8px 0 0;font-size:12px;color:var(--muted)}
+.notif .foot span{flex:1}
+</style>
+</head>
+<body>
+
+<!-- the icons: the desktop's own drawings (ytdown/widgets.py draw_icon), plus the few a phone adds -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-play" viewBox="0 0 100 100"><polygon points="27,15 27,85 85,50" fill="currentColor"/></symbol>
+<symbol id="i-pause" viewBox="0 0 100 100"><rect x="24" y="17" width="18" height="66" rx="4" fill="currentColor"/><rect x="58" y="17" width="18" height="66" rx="4" fill="currentColor"/></symbol>
+<symbol id="i-to_start" viewBox="0 0 100 100"><rect x="16" y="20" width="13" height="60" rx="3" fill="currentColor"/><polygon points="84,20 84,80 32,50" fill="currentColor"/></symbol>
+<symbol id="i-to_end" viewBox="0 0 100 100"><rect x="71" y="20" width="13" height="60" rx="3" fill="currentColor"/><polygon points="16,20 16,80 68,50" fill="currentColor"/></symbol>
+<symbol id="i-prev" viewBox="0 0 100 100"><polyline points="62,20 32,50 62,80" fill="none" stroke="currentColor" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-next" viewBox="0 0 100 100"><polyline points="38,20 68,50 38,80" fill="none" stroke="currentColor" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-mark_in" viewBox="0 0 100 100"><polyline points="36,14 16,14 16,86 36,86" fill="none" stroke="currentColor" stroke-width="10" stroke-linejoin="round"/><polygon points="44,27 44,73 86,50" fill="currentColor"/></symbol>
+<symbol id="i-mark_out" viewBox="0 0 100 100"><polyline points="64,14 84,14 84,86 64,86" fill="none" stroke="currentColor" stroke-width="10" stroke-linejoin="round"/><polygon points="56,27 56,73 14,50" fill="currentColor"/></symbol>
+<symbol id="i-scissors" viewBox="0 0 100 100"><g fill="none" stroke="currentColor" stroke-width="8"><circle cx="27" cy="73" r="13"/><circle cx="73" cy="73" r="13"/><line x1="35" y1="62" x2="76" y2="12"/><line x1="65" y1="62" x2="24" y2="12"/></g><circle cx="50" cy="43" r="4.5" fill="currentColor"/></symbol>
+<symbol id="i-link" viewBox="0 0 100 100"><g transform="rotate(-45 50 50)" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round"><path d="M40,34H20a16,16 0 0 0 0,32H40"/><path d="M60,34H80a16,16 0 0 1 0,32H60"/><line x1="32" y1="50" x2="68" y2="50"/></g></symbol>
+<symbol id="i-loop" viewBox="0 0 100 100"><g fill="none" stroke="currentColor" stroke-width="9"><path d="M32,74A20,20 0 0 1 12,54V46A20,20 0 0 1 32,26H50"/><path d="M68,26A20,20 0 0 1 88,46V54A20,20 0 0 1 68,74H50"/></g><polygon points="48,12 48,40 68,26" fill="currentColor"/><polygon points="52,60 52,88 32,74" fill="currentColor"/></symbol>
+<symbol id="i-list" viewBox="0 0 100 100"><g fill="currentColor"><circle cx="16" cy="24" r="7.5"/><circle cx="16" cy="50" r="7.5"/><circle cx="16" cy="76" r="7.5"/></g><g stroke="currentColor" stroke-width="10"><line x1="34" y1="24" x2="88" y2="24"/><line x1="34" y1="50" x2="88" y2="50"/><line x1="34" y1="76" x2="88" y2="76"/></g></symbol>
+<symbol id="i-subtitles" viewBox="0 0 100 100"><rect x="6" y="18" width="88" height="64" rx="12" fill="none" stroke="currentColor" stroke-width="8.5"/><g stroke="currentColor" stroke-width="9"><line x1="22" y1="56" x2="52" y2="56"/><line x1="60" y1="56" x2="78" y2="56"/><line x1="22" y1="69" x2="40" y2="69"/><line x1="48" y1="69" x2="78" y2="69"/></g></symbol>
+<symbol id="i-check" viewBox="0 0 100 100"><polyline points="16,54 40,78 84,26" fill="none" stroke="currentColor" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-download" viewBox="0 0 100 100"><line x1="50" y1="8" x2="50" y2="58" stroke="currentColor" stroke-width="10"/><polygon points="26,42 74,42 50,70" fill="currentColor"/><polyline points="12,66 12,88 88,88 88,66" fill="none" stroke="currentColor" stroke-width="10" stroke-linejoin="round"/></symbol>
+<symbol id="i-film" viewBox="0 0 100 100"><path fill="currentColor" fill-rule="evenodd" d="M14,14H86a10,10 0 0 1 10,10V76a10,10 0 0 1 -10,10H14a10,10 0 0 1 -10,-10V24a10,10 0 0 1 10,-10ZM10,22v13h12v-13ZM10,43v13h12v-13ZM10,64v13h12v-13ZM78,22v13h12v-13ZM78,43v13h12v-13ZM78,64v13h12v-13Z"/></symbol>
+<symbol id="i-note" viewBox="0 0 100 100"><g fill="currentColor"><ellipse cx="24" cy="80" rx="15" ry="12"/><ellipse cx="74" cy="72" rx="15" ry="12"/><polygon points="31,16 89,6 89,25 31,35"/></g><g stroke="currentColor" stroke-width="9"><line x1="35" y1="80" x2="35" y2="18"/><line x1="85" y1="72" x2="85" y2="10"/></g></symbol>
+<symbol id="i-note1" viewBox="0 0 100 100"><ellipse cx="38" cy="76" rx="17" ry="13" fill="currentColor"/><line x1="51" y1="76" x2="51" y2="14" stroke="currentColor" stroke-width="9"/><polygon points="51,10 80,26 80,46 51,32" fill="currentColor"/></symbol>
+<symbol id="i-folder" viewBox="0 0 100 100"><polyline points="9,70 9,80 91,80 91,32 48,32 39,20 9,20 9,80" fill="none" stroke="currentColor" stroke-width="8.5" stroke-linejoin="round"/><line x1="9" y1="45" x2="91" y2="45" stroke="currentColor" stroke-width="8.5"/></symbol>
+<symbol id="i-trash" viewBox="0 0 100 100"><g fill="none" stroke="currentColor" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"><line x1="14" y1="25" x2="86" y2="25"/><polyline points="38,25 40,12 60,12 62,25"/><polyline points="24,31 29,86 71,86 76,31"/></g><g stroke="currentColor" stroke-width="6.5" stroke-linecap="round"><line x1="42" y1="42" x2="42" y2="74"/><line x1="58" y1="42" x2="58" y2="74"/></g></symbol>
+<symbol id="i-more" viewBox="0 0 100 100"><g fill="currentColor"><circle cx="50" cy="20" r="8"/><circle cx="50" cy="50" r="8"/><circle cx="50" cy="80" r="8"/></g></symbol>
+<symbol id="i-back" viewBox="0 0 100 100"><g fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><polyline points="46,22 18,50 46,78"/><line x1="18" y1="50" x2="84" y2="50"/></g></symbol>
+<symbol id="i-close" viewBox="0 0 100 100"><g stroke="currentColor" stroke-width="9" stroke-linecap="round"><line x1="22" y1="22" x2="78" y2="78"/><line x1="78" y1="22" x2="22" y2="78"/></g></symbol>
+<symbol id="i-chev-down" viewBox="0 0 100 100"><polyline points="24,38 50,64 76,38" fill="none" stroke="currentColor" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-chev-up" viewBox="0 0 100 100"><polyline points="24,62 50,36 76,62" fill="none" stroke="currentColor" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-chev-right" viewBox="0 0 100 100"><polyline points="38,24 64,50 38,76" fill="none" stroke="currentColor" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-warn" viewBox="0 0 100 100"><path d="M50,14L92,86H8Z" fill="none" stroke="currentColor" stroke-width="8" stroke-linejoin="round"/><line x1="50" y1="42" x2="50" y2="62" stroke="currentColor" stroke-width="8" stroke-linecap="round"/><circle cx="50" cy="74" r="5" fill="currentColor"/></symbol>
+<symbol id="i-search" viewBox="0 0 100 100"><circle cx="44" cy="44" r="26" fill="none" stroke="currentColor" stroke-width="9"/><line x1="64" y1="64" x2="86" y2="86" stroke="currentColor" stroke-width="9" stroke-linecap="round"/></symbol>
+<symbol id="i-retry" viewBox="0 0 100 100"><path d="M64,27.75A28,28 0 1 0 76.3,61.6" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round"/><polygon points="78,36 70,16 56,38" fill="currentColor"/></symbol>
+<symbol id="i-signal" viewBox="0 0 100 100"><polygon points="6,92 94,92 94,8" fill="currentColor"/></symbol>
+<symbol id="i-wifi" viewBox="0 0 100 100"><path d="M50,90L4,34A72,72 0 0 1 96,34Z" fill="currentColor"/></symbol>
+<symbol id="i-battery" viewBox="0 0 100 100"><rect x="28" y="14" width="44" height="80" rx="7" fill="currentColor"/><rect x="40" y="5" width="20" height="12" rx="3" fill="currentColor"/></symbol>
+</defs></svg>
+
+<div id="board"></div>
+
+<script>
+const I = (n, s = 18, c = '') =>
+  `<svg class="ic ${c}" width="${s}" height="${s}" viewBox="0 0 100 100"><use href="#i-${n}"/></svg>`;
+const chev = I('chev-down', 14), chevr = I('chev-right', 14, 'k');
+
+/* the sites' tiles, as ytdown/widgets.py site_badge draws them */
+const TILE = {
+  youtube: `<svg viewBox="0 0 100 100"><polygon points="38,28 38,72 75,50" fill="#fff"/></svg>`,
+  x: `<svg viewBox="0 0 100 100"><polygon points="22,22 38,22 78,78 62,78" fill="#fff"/><line x1="74" y1="22" x2="26" y2="78" stroke="#fff" stroke-width="7"/></svg>`,
+  instagram: `<svg viewBox="0 0 100 100" fill="none" stroke="#fff" stroke-width="7.5"><rect x="20" y="20" width="60" height="60" rx="17"/><circle cx="50" cy="50" r="13.5"/><circle cx="66" cy="34" r="4" fill="#fff" stroke="none"/></svg>`,
+  spotify: `<svg viewBox="0 0 100 100"><use href="#i-note" x="22" y="22" width="56" height="56"/></svg>`,
+  tiktok: `<svg viewBox="0 0 100 100"><use href="#i-note1" x="20" y="20" width="60" height="60"/></svg>`,
+  facebook: 'f', soundcloud: 'SC', twitch: 'Tw', niconico: 'N', iwara: 'I'
+};
+const tile = (s, c = '') => `<span class="tile s-${s} ${c}">${TILE[s]}</span>`;
+const MODE = {va: ['film', 'note'], v: ['film'], a: ['note'], c: ['list']};
+const badge = m => `<span class="mb">${MODE[m].map(n => I(n, 12)).join('')}</span>`;
+
+function thumb(o, w = 112) {
+  return `<div class="th ${o.sq ? '' : o.th}" style="width:${w}px;height:${w * 9 / 16}px">` +
+    (o.sq ? `<i class="blur ${o.th}"></i><i class="cover ${o.th}"></i>` : '') + (o.site ? tile(o.site) : '') +
+    (o.mode ? badge(o.mode) : '') +
+    (o.ix ? `<span class="ix ${o.ixTop ? 'top' : ''}">${o.ix}</span>` : '') + `</div>`;
+}
+
+const LABEL = {fetching: 'Fetching info', ready: 'Ready', queued: 'Queued', downloading: 'Downloading',
+  processing: 'Processing', done: 'Done', failed: 'Failed', unavailable: 'Unavailable', blocked: 'Not loaded',
+  cancelled: 'Cancelled'};
+
+/* one video of the queue. chip: what will be saved (tap: the video's sheet); detail/tail: progress or the saved file */
+function card(o) {
+  const cut = o.info.lastIndexOf(' · ');  // the channel gives way first, its length stays
+  let h = `<article class="card ${o.cls || ''}"><div class="top">${thumb(o)}<div class="col"><div class="ti">${o.title}</div>` +
+    `<div class="me"><span class="i"><span class="c">${o.info.slice(0, cut)}</span><span class="d">` +
+    `${o.info.slice(cut)}</span></span><span class="pill p-${o.st}">${o.pill || LABEL[o.st]}</span>` +
+    `</div></div></div>`;
+  if (o.alert) h += `<div class="al ${o.alertKind || 'err'}">${I('warn', 14)}<span>${o.alert}</span></div>`;
+  // while names are being fixed by hand the card shows its name box, with the desktop's line under it
+  if (o.name) h += `<div class="fr mt8"><div class="fld s40 grow"><span>${o.name}</span></div>` +
+    `<span class="ext">${o.ext}</span></div><div class="al ${o.fine ? 'ok' : 'wrn'}">` +
+    `${I(o.fine ? 'check' : 'warn', 14)}<span>${o.hint}</span></div>`;
+  let r = '';
+  if (o.chip) r += `<div class="chip"><span>${o.chip}</span>${chev}</div>`;
+  if (o.detail) r += `<div class="dt"><span class="e">${o.detail}</span>` +
+    (o.tail ? `<span class="f">${o.tail}</span>` : '') + `</div>`;
+  if (o.note) r += `<span class="nt">${o.note}</span>`;
+  // Download, Retry, Open, Show in folder: the desktop card's buttons, as squares with its own icons
+  for (const a of o.acts || []) r += `<button class="btn sec sq">${I(a, a === 'play' ? 15 : 18)}</button>`;
+  if (r) h += `<div class="rw">${r}</div>`;
+  if (o.bar != null) h += `<div class="bar"><i class="${o.barCls || ''}" style="width:${o.bar}%"></i></div>`;
+  return h + `</article>`;
+}
+
+const SB = `<div class="sb"><span>17:02</span><span class="r">${I('signal', 12)}${I('wifi', 13)}${I('battery', 13)}` +
+  `</span></div>`;
+const NAV = `<div class="nav"></div>`;
+const appbar = () => `<header class="ab"><img src="../../icon.png" alt=""><h1>YouTube Downloader</h1>` +
+  `<button class="btn sec s36">Defaults</button><button class="ib n">${I('more', 20)}</button></header>`;
+const addbar = () => `<div class="add"><div class="fld ph grow"><span>Paste a link</span></div>` +
+  `<button class="btn sec s48">Paste</button><button class="btn pri s48">Add</button></div>`;
+const qhead = (n, off) => `<div class="qh"><h2>Queue</h2><span class="n">${n}</span>` +
+  `<button class="tb ${off ? 'off' : ''}">Clear finished</button><button class="tb ${off ? 'off' : ''}">Remove all` +
+  `</button></div>`;
+/* summary + Download all + Cancel: the bottom of the desktop's side panel */
+const parts = s => s.split(' · ').map(p => `<span style="white-space:nowrap">${p}</span>`).join(' · ');
+const bbTop = o => `<div class="grip"></div><div class="sm"><span>${parts(o.summary)}</span>` +
+  `<button class="tb">${I(o.open ? 'chev-down' : 'chev-up', 14)}Activity</button></div>`;
+const bbBtns = o =>
+  `<div class="dl"><button class="btn s48 grow ${o.running ? 'busy' : o.none ? 'pri off' : 'pri'}">${o.label}</button>` +
+  `<button class="btn s48 dan ${o.running ? 'on' : 'off'}">Cancel</button></div>`;
+const bottom = o => `<footer class="bb">${bbTop(o)}${bbBtns(o)}</footer>`;
+const main = (cards, bb, count, off) =>
+  SB + appbar() + addbar() + qhead(count, off) + `<main class="list">${cards}</main>` + bottom(bb) + NAV;
+
+/* ---- sample videos ------------------------------------------------------------------------ */
+const vA = {site: 'youtube', th: 'th-watch', mode: 'va', title: 'How a mechanical watch works (animated)',
+  info: 'Clockwork Lab · 12:47'};
+const vB = {site: 'youtube', th: 'th-lofi', mode: 'a', title: 'Lofi beats to study and relax to: 1 hour mix',
+  info: 'Quiet Hours · 1:02:14'};
+const vC = {site: 'x', th: 'th-bay', mode: 'va', title: 'Sunset timelapse over the bay', info: '@harborlight · 0:38'};
+const vD = {site: 'spotify', th: 'th-night', sq: 1, mode: 'a', title: 'Night Drive', info: 'Neon Avenue · 3:42'};
+const vE = {site: 'instagram', th: 'th-food', mode: 'va', title: 'Street food tour: 10 dishes in one night',
+  info: 'eat.with.mika · 1:05'};
+const SIGNIN = 'Instagram only shows this when signed in (or the post is gone). Sign in with Menu > Sign-ins.';
+
+const DONE = ['play', 'folder'];
+const firstCard = {...vA, st: 'ready', chip: 'Video + audio · 1080p · MP4 · H.264', acts: ['download']};
+const idleRest =
+  card({...vE, st: 'failed', alert: SIGNIN, chip: 'Video + audio · Best · MP4 · H.264', acts: ['retry']}) +
+  card({...vD, st: 'done', detail: 'Neon Avenue - Night Drive.mp3', tail: ' · 8.4 MB', acts: DONE, bar: 100,
+    barCls: 'ok'}) +
+  card({...vC, st: 'ready', chip: 'Video + audio · Best · MP4 · H.264', acts: ['download']});
+const idleCards = card(firstCard) + idleRest;
+const idleBar = {summary: '1 done · 2 ready · 1 failed', n: 6, label: 'Download all (2)'};
+const idle = main(idleCards, idleBar, '4 videos');
+
+const runCards =
+  card({...vD, st: 'done', detail: 'Neon Avenue - Night Drive.mp3', tail: ' · 8.4 MB', acts: DONE, bar: 100,
+    barCls: 'ok'}) +
+  card({...vB, st: 'processing', detail: 'Converting audio…', bar: 100}) +
+  card({...vA, st: 'downloading', pill: '42%', detail: 'Video · 96.2 MB of 228 MB · 6.3 MB/s · 0:21 left', bar: 42}) +
+  card({...vC, st: 'queued', chip: 'Video + audio · Best · MP4 · H.264', note: 'Waiting…'}) +
+  card({...vE, st: 'queued', chip: 'Video + audio · Best · MP4 · H.264', note: 'Waiting…'});
+const runBar = {summary: '1 done · 2 downloading · 2 queued', n: 9, label: 'Downloading…', running: 1};
+const running = main(runCards, runBar, '5 videos');
+
+/* ---- one video: everything the desktop card holds, at finger size --------------------------- */
+const videoSheet = `<div class="scrim"></div><div class="sheet"><div class="grip"></div>
+  <div class="vh">${thumb(vA, 96)}<div class="vt"><b>How a mechanical watch works (animated)</b>
+    <span>Clockwork Lab · 12:47 · subtitles in 5 languages · 12 chapters</span></div>
+    <button class="ib n">${I('more', 20)}</button></div>
+  <div class="lbl mt12">File name</div>
+  <div class="fr"><div class="fld grow"><span>How a mechanical watch works (animated)</span></div>
+    <span class="ext">.mp4</span></div>
+  <div class="seg g2 mt12"><span class="on">Video + audio</span><span>Video only</span><span>Audio only</span>
+    <span>Chapters only</span></div>
+  <div class="two mt12"><div style="width:124px"><div class="lbl">Max quality</div>
+      <div class="dd"><span>1080p</span>${chev}</div></div>
+    <div class="grow"><div class="lbl">Video format</div><div class="dd"><span>MP4 · H.264</span>${chev}</div></div></div>
+  <div class="rows mt12">
+    <div class="sr">${I('subtitles', 18)}<b style="font-weight:400">Subtitles</b><span class="v on">ES, EN</span>${chevr}</div>
+    <div class="sr">${I('list', 18)}<b style="font-weight:400">Chapters</b><span class="v">In the file</span>${chevr}</div>
+    <div class="sr">${I('scissors', 18)}<b style="font-weight:400">Cut</b><span class="v">Off</span>${chevr}</div></div>
+  <div class="acts"><button class="btn red s48">${I('trash', 16)}Remove</button>
+    <button class="btn sec s48">${I('link', 15)}Copy link</button>
+    <button class="btn pri s48 grow">Download</button></div></div>`;
+
+/* ---- Defaults: the desktop's side panel, one column as it already is -------------------------- */
+const defaults = SB + `<header class="ab sub"><button class="ib">${I('back', 20)}</button><h1>Defaults</h1></header>
+  <main class="pg"><div class="lbl">Defaults for</div>
+  <div class="dd">${tile('youtube', 'inl')}<span>YouTube</span>${chev}</div>
+  <div class="seg g2 mt12"><span class="on">Video + audio</span><span>Video only</span><span>Audio only</span>
+    <span>Chapters only</span></div>
+  <section class="pn mt12"><div class="two"><div style="width:116px"><div class="lbl">Max quality</div>
+        <div class="dd"><span>Best</span>${chev}</div></div>
+      <div class="grow"><div class="lbl">Video format</div><div class="dd"><span>MP4 · H.264</span>${chev}</div></div>
+    </div>
+    <p class="help mt8">Plays everywhere (TVs, phones, editors). YouTube offers H.264 up to 1080p.</p>
+    <div class="ck mt6"><span class="cb on">${I('check', 12)}</span><span>Save video info in the file</span></div>
+    <div class="rows">
+      <div class="sr">${I('list', 18)}<span>Chapters</span><span class="v">In the file</span>${chevr}</div>
+      <div class="sr">${I('subtitles', 18)}<span>Subtitles</span><span class="v">Off</span>${chevr}</div></div>
+    <button class="btn sec s48 wide mt14">Apply to YouTube videos in queue</button></section>
+  <section class="pn mt12"><div class="lbl">Save to</div><div class="path">Download/YouTubeDownloader</div>
+    <div class="two mt10"><button class="btn sec grow">${I('folder', 15)}Change…</button>
+      <button class="btn sec grow">Open</button></div></section></main>` + NAV;
+
+/* ---- Activity: the bottom bar pulled up ----------------------------------------------------- */
+const LOG = [
+  ['17:01:12', 'info', 'Reading playlist…', 'https://www.youtube.com/playlist?list=PLx8Yw…'],
+  ['17:01:40', 'info', 'Downloading Night Drive', 'Audio only · MP3'],
+  ['17:01:58', 'ok', 'Done: Night Drive', 'Neon Avenue - Night Drive.mp3 · 8.4 MB'],
+  ['17:02:03', 'info', 'Downloading Lofi beats to study and relax to: 1 hour mix', 'Audio only · MP3'],
+  ['17:02:31', 'info', 'Downloading How a mechanical watch works (animated)', 'Video + audio · 1080p · MP4 · H.264'],
+  ['17:02:44', 'warn', 'No ES subtitles: How a mechanical watch works (animated)', 'HTTP Error 429: Too Many Requests'],
+];
+const logRows = LOG.map(([t, k, m, d]) => `<div class="le"><time>${t}</time><span class="d ${k}"></span>` +
+  `<div class="x">${m}<small>${d}</small></div></div>`).join('');
+const activity = SB + appbar() + addbar() + qhead('5 videos') + `<main class="list">${runCards}</main>` +
+  `<footer class="bb open" style="height:546px">${bbTop({...runBar, open: 1})}
+  <div class="lh"><span>6 entries</span><button class="tb">Copy</button><button class="tb">Clear</button></div>
+  <div class="log">${logRows}</div>${bbBtns(runBar)}</footer>` + NAV;
+
+/* ---- the menu: the desktop's File, Queue, View and Help -------------------------------------- */
+const box = on => `<span class="cb k ${on ? 'on' : ''}">${on ? I('check', 12) : ''}</span>`;
+const menu = idle + `<div class="menu" style="top:34px;right:8px;width:276px">
+  <div class="mi">Add stream link (m3u8)…</div><div class="mi">Sign-ins…</div>
+  <div class="mi">Private mode${box(0)}</div><hr>
+  <div class="mi">Apply defaults to all</div><div class="mi">Retry failed</div>
+  <div class="mi">Export queue…</div><div class="mi">Import queue…</div><hr>
+  <div class="mi">Dark mode${box(1)}</div><div class="mi">Twitter bird and name for X posts${box(0)}</div><hr>
+  <div class="mi">How to use</div><div class="mi">Update yt-dlp…</div><div class="mi">About</div></div>`;
+
+/* ---- Choose videos (a playlist) ------------------------------------------------------------- */
+const PL = [
+  [1, 'Watchmaking basics 1: the mainspring', '8:02', 'th-gear', 1],
+  [2, 'Watchmaking basics 2: the gear train', '10:31', 'th-watch', 1],
+  [3, 'Watchmaking basics 3: the escapement, slowed down 100 times', '9:15', 'th-gear', 1],
+  [4, null, '', 'th-none', 0],
+  [5, 'Watchmaking basics 5: the balance wheel', '11:48', 'th-watch', 1],
+  [6, 'Watchmaking basics 6: the keyless works', '7:26', 'th-gear', 0],
+  [7, 'Watchmaking basics 7: oiling', '6:40', 'th-watch', 1],
+];
+const plRows = PL.map(([n, t, d, th, on]) => t ?
+  `<div class="pr"><span class="cw"><span class="cb ${on ? 'on' : ''}">${on ? I('check', 12) : ''}</span></span>` +
+  thumb({th, ix: n, ixTop: 1}, 80) + `<div class="pt"><b>${t}</b><span>${d} · Clockwork Lab</span></div></div>` :
+  `<div class="pr no"><span class="cw"><span class="cb no"></span></span>` + thumb({th, ix: n, ixTop: 1}, 80) +
+  `<div class="pt"><b>Private video</b><span><span class="pill p-blocked">Private</span></span></div>` +
+  `<button class="ib n" style="color:var(--muted)">${I('link', 18)}</button></div>`).join('');
+const picker = SB + `<header class="ab sub"><button class="ib">${I('close', 18)}</button><div class="tt">
+    <b>Choose videos</b><span>Watchmaking basics: the full course</span></div></header>
+  <div class="pm"><div>Clockwork Lab · 12 videos</div>
+    <div class="w"><span>1 can't be downloaded (1 private)</span><button class="tb acc">Copy its link</button>
+    </div></div>
+  <div class="px"><div class="fld ph">${I('search', 16)}<span>Filter by title…</span></div></div>
+  <div class="px mt8"><div class="seg s40"><span class="on">All 12</span><span>Available 11</span>
+    <span>Can't download 1</span></div></div>
+  <div class="pa"><button class="btn sec s36">Select all</button><button class="btn sec s36">Select none</button></div>
+  <main class="pl">${plRows}</main>
+  <footer class="ft col"><div class="fs">9 of 11 available videos selected</div><div class="two">
+    <button class="btn gho s48">Cancel</button><button class="btn pri s48 grow">Add 9 videos</button></div></footer>` + NAV;
+
+/* ---- Subtitles ------------------------------------------------------------------------------ */
+const LANGS = [['Spanish', 'es', 1], ['English', 'en', 1], ['French', 'fr', 0], ['German', 'de', 0],
+  ['Japanese', 'ja', 0]];
+const subs = idle + `<div class="scrim"></div><div class="sheet"><div class="grip"></div>
+  <div class="sh"><b>Subtitles</b><span>How a mechanical watch works (animated)</span></div>
+  <div class="ck mt6"><span class="cb on">${I('check', 12)}</span>
+    <span>In the video file, as tracks the player can switch on</span></div>
+  <div class="ck"><span class="cb"></span><span>As files next to it (name.es.srt…)</span></div>
+  <div class="lbl mt6">Format</div>
+  <div class="seg s40"><span class="on">SRT (.srt)</span><span>WebVTT (.vtt)</span><span>ASS (.ass)</span></div>
+  <p class="help mt6">Files are saved in this format; MKV holds it too, MP4 and WebM their own.</p>
+  <div class="lbl mt12">Languages (5)</div>
+  <div class="lang">${LANGS.map(([n, c, on]) => `<div class="ck"><span class="cb ${on ? 'on' : ''}">` +
+    `${on ? I('check', 12) : ''}</span><span>${n} <em>(${c})</em></span></div>`).join('')}</div>
+  <p class="help mt8">Only subtitles the creator uploaded: YouTube's automatic ones are never downloaded. With a cut,
+    they're cut too.</p>
+  <div class="acts"><button class="btn gho s48">None</button><span class="grow"></span>
+    <button class="btn gho s48">Cancel</button><button class="btn pri s48" style="min-width:96px">Done</button></div>
+  </div>`;
+
+/* ---- Cut the start and end ------------------------------------------------------------------ */
+function timeline() {
+  const W = 334, l = 18, r = 316, dur = 767, x = t => l + t / dur * (r - l);
+  const xs = x(84.5), xe = x(662), xp = x(250);
+  const ov = [6, 10], ru = [16, 32], st = [34, 62], wv = [64, 90], H = 116;
+  let s = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`;
+  // overview: the whole video, the kept part, what the timeline shows
+  s += `<rect x="${l}" y="${ov[0]}" width="${r - l}" height="4" rx="2" style="fill:var(--field)"/>` +
+    `<rect x="${xs}" y="${ov[0]}" width="${xe - xs}" height="4" style="fill:var(--accent-bg)"/>` +
+    `<rect x="${l}" y="${ov[0] - 3}" width="${r - l}" height="10" rx="3" style="fill:none;stroke:var(--accent)" ` +
+    `stroke-width="1.5"/>`;
+  // ruler
+  for (let t = 0; t <= dur; t += 120) {
+    s += `<line x1="${x(t)}" y1="${ru[1] - 5}" x2="${x(t)}" y2="${ru[1]}" style="stroke:var(--faint)"/>` +
+      `<text x="${x(t) + 3}" y="${ru[0] + 10}" style="fill:var(--muted);font:400 11px Roboto">${t / 60}:00</text>`;
+  }
+  // filmstrip
+  const tw = 57, cols = ['#57402a', '#6b4d2e', '#4a3826', '#7a5a34', '#3f3022', '#64492c'];
+  s += `<clipPath id="trk"><rect x="${l}" y="${st[0]}" width="${r - l}" height="${wv[1] - st[0]}"/></clipPath>` +
+    `<g clip-path="url(#trk)">`;
+  for (let k = 0; k * tw < r - l; k++) {
+    const x0 = l + k * tw;
+    s += `<rect x="${x0}" y="${st[0]}" width="${tw - 1}" height="${st[1] - st[0]}" fill="${cols[k % 6]}"/>` +
+      `<circle cx="${x0 + tw / 2}" cy="${(st[0] + st[1]) / 2 + 1}" r="${7 + k % 3 * 2}" fill="#f1dcae"/>` +
+      `<circle cx="${x0 + tw / 2}" cy="${(st[0] + st[1]) / 2 + 1}" r="${9 + k % 3 * 2}" fill="none" stroke="#c08a3e" ` +
+      `stroke-width="1.5"/>`;
+  }
+  // waveform
+  const mid = (wv[0] + wv[1]) / 2, half = (wv[1] - wv[0]) / 2 - 2, top = [], bot = [];
+  s += `<rect x="${l}" y="${wv[0]}" width="${r - l}" height="${wv[1] - wv[0]}" style="fill:var(--field)"/>`;
+  for (let i = 0; i <= r - l; i += 2) {
+    const v = Math.max(.08, Math.min(1, .42 + .26 * Math.sin(i / 9) + .2 * Math.sin(i / 2.3 + 1) +
+      .14 * Math.sin(i * 1.7) - (i > 250 ? (i - 250) / 90 : 0)));
+    top.push(`${l + i},${(mid - v * half).toFixed(1)}`);
+    bot.unshift(`${l + i},${(mid + v * half).toFixed(1)}`);
+  }
+  s += `<polygon points="${top.join(' ')} ${bot.join(' ')}" style="fill:var(--accent-text)"/>`;
+  // the removed parts, shaded
+  s += `<rect x="${l}" y="${st[0]}" width="${xs - l}" height="${wv[1] - st[0]}" style="fill:var(--surface)" opacity=".78"/>` +
+    `<rect x="${xe}" y="${st[0]}" width="${r - xe}" height="${wv[1] - st[0]}" style="fill:var(--surface)" opacity=".78"/></g>`;
+  // the two handles, with their times
+  for (const [which, hx, label] of [['start', xs, '1:24.500'], ['end', xe, '11:02.000']]) {
+    const tx = which === 'start' ? hx - 14 : hx, ty = (st[0] + wv[1]) / 2 - 13;
+    const lw = label.length * 6.4 + 12, lx = which === 'start' ? Math.max(2, hx - lw) : Math.min(W - lw - 2, hx);
+    s += `<line x1="${hx}" y1="${st[0] - 2}" x2="${hx}" y2="${wv[1] + 2}" style="stroke:var(--accent)" stroke-width="2"/>` +
+      `<rect x="${tx}" y="${ty}" width="14" height="26" rx="3" style="fill:var(--accent)"/>`;
+    for (const dy of [-5, 0, 5]) {
+      s += `<line x1="${tx + 4}" y1="${ty + 13 + dy}" x2="${tx + 10}" y2="${ty + 13 + dy}" stroke="#fff" stroke-width="1.5"/>`;
+    }
+    s += `<rect x="${lx}" y="${wv[1] + 5}" width="${lw}" height="19" rx="4" style="fill:var(--accent)"/>` +
+      `<text x="${lx + lw / 2}" y="${wv[1] + 18.5}" text-anchor="middle" fill="#fff" style="font:500 12px Roboto">${label}</text>`;
+  }
+  // playhead
+  s += `<line x1="${xp}" y1="${ru[0]}" x2="${xp}" y2="${wv[1]}" style="stroke:var(--text)" stroke-width="1.5"/>` +
+    `<polygon points="${xp - 5},${ru[0]} ${xp + 5},${ru[0]} ${xp},${ru[0] + 7}" style="fill:var(--text)"/>`;
+  return s + `</svg>`;
+}
+const cut = SB + `<header class="ab sub"><button class="ib">${I('close', 18)}</button><div class="tt">
+    <b>Cut the start and end</b><span>How a mechanical watch works (animated) · 12:47</span></div></header>
+  <div class="pv"><div class="fr2 th-watch"></div><span class="tm">4:10.000 / 12:47.000</span></div>
+  <div class="tp"><button class="btn sec">${I('to_start', 16)}</button><button class="btn sec">${I('prev', 16)}</button>
+    <button class="btn pri">${I('play', 14)}Play</button><button class="btn sec">${I('next', 16)}</button>
+    <button class="btn sec">${I('to_end', 16)}</button><button class="btn sec sel">${I('loop', 18)}</button></div>
+  <section class="tl">${timeline()}<div class="zm"><span>Zoom</span><button class="tb">Whole video</button>
+    <button class="tb">Around start</button><button class="tb">Around end</button></div></section>
+  <div class="ce"><div class="cc"><div class="fld lab"><em>Start</em><span>1:24.500</span></div>
+      <div class="two"><button class="btn sec">${I('mark_in', 14)}Mark</button>
+        <button class="btn sec">${I('play', 12)}Play</button></div></div>
+    <div class="cc"><div class="fld lab"><em>End</em><span>11:02.000</span></div>
+      <div class="two"><button class="btn sec">${I('mark_out', 14)}Mark</button>
+        <button class="btn sec">${I('play', 12)}Play</button></div></div></div>
+  <div class="rs"><b>Result: 9:37.500</b> · 3:09.500 removed</div>
+  <div class="po"><div class="seg"><span class="on">Exact</span><span>Fast</span></div><span class="grow"></span>
+    <button class="btn sec s36">Trim silence</button><button class="btn gho s36">Reset</button></div>
+  <p class="help pe">Starts on the exact frame. The video is re-encoded after downloading, which takes a while for
+    long videos.</p>
+  <footer class="ft"><button class="btn dan s48" style="padding:0 8px">Remove cut</button><span class="grow"></span>
+    <button class="btn gho s48">Cancel</button><button class="btn pri s48">Save cut</button></footer>` + NAV;
+
+/* ---- the empty queue ------------------------------------------------------------------------- */
+const empty = SB + appbar() + addbar() + qhead('0 videos', 1) + `<main class="empty">
+  <div class="big">${I('download', 30)}</div><b>Nothing in the queue yet</b>
+  <p>Paste a video or playlist link above.<br>Each video gets its own name, quality and format.</p>
+  <p>Or share a video to YouTube Downloader from another app.</p>
+  <div class="sites">${['youtube', 'x', 'instagram', 'tiktok', 'facebook', 'soundcloud', 'spotify', 'twitch']
+    .map(s => tile(s, 'inl')).join('')}<span class="more">and more</span></div></main>` +
+  bottom({summary: 'Add videos to get started', n: 0, label: 'Download all (0)', none: 1}) + NAV;
+
+/* ---- light mode ------------------------------------------------------------------------------ */
+const lightCards =
+  card({...vD, st: 'ready', chip: 'Audio only · MP3 · Best', acts: ['download']}) +
+  card({...vA, st: 'downloading', pill: '42%', detail: 'Video · 96.2 MB of 228 MB · 6.3 MB/s · 0:21 left', bar: 42}) +
+  card({...vB, st: 'done', detail: 'Lofi beats to study and relax to - 1 hour mix.mp3', tail: ' · 57.1 MB',
+    acts: DONE, bar: 100, barCls: 'ok'}) +
+  card({...vC, st: 'cancelled', chip: 'Video + audio · Best · MP4 · H.264', acts: ['retry']});
+const lightBar = {summary: '1 done · 1 downloading · 1 ready · 1 cancelled', n: 4, label: 'Downloading…', running: 1};
+const light = main(lightCards, lightBar, '4 videos');
+const audioSheet = open => `<div class="scrim"></div><div class="sheet"><div class="grip"></div>
+  <div class="vh">${thumb(vD, 96)}<div class="vt"><b>Night Drive</b><span>Neon Avenue · 3:42</span></div>
+    <button class="ib n">${I('more', 20)}</button></div>
+  <div class="lbl mt12">File name</div>
+  <div class="fr"><div class="fld grow"><span>Neon Avenue - Night Drive</span></div><span class="ext">.mp3</span></div>
+  <div class="seg mt12"><span>Video + audio</span><span class="on">Audio only</span></div>
+  <div class="two mt12"><div class="grow"><div class="lbl">Audio format</div>
+      <div class="dd" ${open ? 'style="outline:2px solid var(--accent)"' : ''}><span>MP3</span>` +
+      `${open ? I('chev-up', 14) : chev}</div></div>
+    <div class="grow"><div class="lbl">Audio quality</div><div class="dd"><span>Best</span>${chev}</div></div></div>
+  <div class="lbl mt12">Cover art (video thumbnail)</div><div class="dd"><span>Square cover</span>${chev}</div>
+  <div class="rows mt12">
+    <div class="sr no">${I('subtitles', 18)}<span>Subtitles</span><span class="v">No subtitles</span></div>
+    <div class="sr no">${I('list', 18)}<span>Chapters</span><span class="v">No chapters</span></div>
+    <div class="sr">${I('scissors', 18)}<span>Cut</span><span class="v on">0:08 – 3:30 · 3:22</span>${chevr}</div></div>
+  <div class="acts"><button class="btn red s48">${I('trash', 16)}Remove</button>
+    <button class="btn sec s48">${I('link', 15)}Copy link</button>
+    <button class="btn pri s48 grow">Download</button></div>` + (open ? `
+  <div class="menu" style="left:16px;top:300px;width:160px">
+    <div class="mi on">MP3<span class="k">${I('check', 14)}</span></div><div class="mi">M4A</div>
+    <div class="mi">Opus</div><div class="mi">WAV</div><div class="mi">FLAC</div></div>` : '') + `</div>`;
+
+/* ---- long press: the desktop's right-click menu ------------------------------------------------ */
+const press = idle + `<div class="scrim"></div><div class="sheet"><div class="grip"></div>
+  <div class="vh">${thumb(vA, 80)}<div class="vt"><b>How a mechanical watch works (animated)</b>
+    <span>Clockwork Lab · 12:47</span></div></div>
+  <div class="pressrows"><div class="mi">Download now</div><hr>
+  <div class="mi">Copy link</div><div class="mi">Copy title</div><div class="mi">Copy channel</div><hr>
+  <div class="mi">Choose custom thumbnail…</div><hr>
+  <div class="mi">Open in browser</div><hr>
+  <div class="mi" style="color:var(--error)">Remove</div></div></div>`;
+
+/* ---- Chapters: the desktop's menu, kept open until Done --------------------------------------- */
+const radio = on => `<span class="radio ${on ? 'on' : ''}"></span>`;
+const CHAPTER_FILES = ['YouTube list (.txt)', 'CUE sheet (.cue)', 'Matroska XML (.xml)', 'OGM / MKVToolNix (.txt)',
+  'FFmpeg metadata (.ffmetadata)', 'WebVTT (.vtt)', 'JSON (.json)'];
+const chapters = idle + `<div class="scrim"></div><div class="sheet"><div class="grip"></div>
+  <div class="sh"><b>Chapters</b><span>How a mechanical watch works (animated) · 12 chapters</span></div>
+  <div class="ck s44 mt6">${radio(1)}<span>Chapters in the file</span></div>
+  <div class="ck s44">${radio(0)}<span>No chapters in the file</span></div><hr>
+  <div class="ck s44">${radio(1)}<span>Don't save a chapters file</span></div>
+  ${CHAPTER_FILES.map(f => `<div class="ck s44">${radio(0)}<span>Also save ${f}</span></div>`).join('')}
+  <p class="help mt6">With a cut, only the chapters in it are kept, timed from the cut's start.</p>
+  <div class="acts"><span class="grow"></span><button class="btn pri s48" style="min-width:96px">Done</button></div>
+  </div>`;
+
+/* ---- file names: asked before downloading, as on the desktop ----------------------------------- */
+const names = idle + `<div class="scrim"></div><div class="sheet"><div class="grip"></div>
+  <div class="sh"><b class="wrap">2 videos will be saved under a different name</b></div>
+  <p class="txt mt6">Characters the phone doesn't allow, and names already used in the save folder or by another
+    video in the queue, are adjusted automatically. Or rename them yourself.</p>
+  <div class="namebox mt12">
+    <div class="row"><s>How does a watch work?.mp4</s><b>→&nbsp; How does a watch work？.mp4</b>
+      <em>'?' can't be used in file names and will be replaced</em></div>
+    <div class="row"><s>Sunset timelapse over the bay.mp4</s><b>→&nbsp; Sunset timelapse over the bay (2).mp4</b>
+      <em>A file with this name is already in the save folder</em></div></div>
+  <button class="btn pri s48 wide mt14">Fix and download</button>
+  <div class="two mt8"><button class="btn sec s48 grow">Let me rename them</button>
+    <button class="btn gho s48">Cancel</button></div></div>`;
+
+/* ---- renaming them: only those videos, each with its name box ---------------------------------- */
+const reviewCards =
+  card({...vA, st: 'ready', name: 'How does a watch work?', ext: '.mp4',
+    hint: "'?' can't be used in file names and will be replaced"}) +
+  card({...vC, st: 'ready', name: 'Sunset over the bay', ext: '.mp4', fine: 1,
+    hint: 'Will be saved as Sunset over the bay.mp4'});
+const review = SB + appbar() + addbar() + qhead('4 videos') +
+  `<div class="review"><b>${I('warn', 13)}Showing the 2 videos with name problems · 1 left to fix</b>
+  <div class="two"><button class="btn s36">Fix the rest automatically</button>
+    <button class="tb">Show all videos</button></div></div>
+  <main class="list">${reviewCards}</main>` + bottom(idleBar) + NAV;
+
+/* ---- Sign-ins: on a phone each site signs in on its own page, inside the app -------------------- */
+const SIGN = [['instagram', 'Instagram', 1], ['x', 'X', 0], ['tiktok', 'TikTok', 0], ['facebook', 'Facebook', 0],
+  ['twitch', 'Twitch', 0], ['niconico', 'Niconico', 0], ['iwara', 'Iwara', 0]];
+const signins = SB + `<header class="ab sub"><button class="ib">${I('back', 20)}</button><h1>Sign-ins</h1></header>
+  <main class="pg"><p class="txt">Instagram shows most posts, and X, TikTok, Facebook, Twitch, Niconico and Iwara some
+    (age-restricted, private, subscribers only), only to people who are signed in. Sign in to a site here: its own
+    page opens inside the app. A sign-in is used for that site only, never for YouTube.</p>
+  <section class="pn signin mt12">${SIGN.map(([k, n, on]) => `<div class="row">${tile(k, 'inl')}` +
+    `<span class="name">${n}</span>` + (on ? `<span class="state">Signed in</span>` +
+    `<button class="btn sec s36">Sign out</button>` : `<button class="btn sec s36">Sign in</button>`) +
+    `</div>`).join('')}</section>
+  <div class="two mt12" style="align-items:center"><span class="txt grow">Or use a cookies.txt file exported from a
+    browser.</span><button class="btn sec">Choose…</button></div>
+  <p class="help mt12" style="color:var(--faint)">Many downloads from one account in a short time can get the account
+    limited: a second account is safer for long lists.</p></main>` + NAV;
+
+/* ---- Add stream link (m3u8): the same five fields ---------------------------------------------- */
+const field = (label, value, under, btn) => `<div class="lbl">${label}</div><div class="fr">` +
+  `<div class="fld grow ${value[0] === '~' ? 'ph' : ''}"><span>${value.replace('~', '')}</span></div>` +
+  (btn ? `<button class="btn sec s48">${btn}</button>` : '') + `</div>` +
+  (under ? `<p class="under">${under}</p>` : '');
+const stream = SB + `<header class="ab sub"><button class="ib">${I('close', 18)}</button>
+    <h1>Add stream link (m3u8)</h1></header>
+  <main class="pg form"><p class="txt">An HLS playlist link (.m3u8), as the browser's developer tools show it (Network
+    tab). Encrypted streams (AES-128) carry where their key is; when the site doesn't give it out, enter the key you
+    have. Streams with DRM (Widevine, FairPlay, PlayReady) can't be downloaded.</p>
+  ${field('Link', '~https://…/index.m3u8')}
+  ${field('Name (optional)', '', 'taken from the link when empty')}
+  ${field('Key (optional)', '', '32 hex digits, or choose a .key file', 'Choose…')}
+  ${field('IV (optional)', '', 'only if the playlist has none')}
+  ${field('Referer (optional)', '', 'the page the video plays on, for sites that refuse other requests')}</main>
+  <footer class="ft"><span class="grow"></span><button class="btn gho s48">Cancel</button>
+    <button class="btn pri s48" style="min-width:96px">Add</button></footer>` + NAV;
+
+/* ---- How to use: the desktop's guide, with the phone's words ------------------------------------ */
+const guide = SB + `<header class="ab sub"><button class="ib">${I('back', 20)}</button><h1>How to use</h1></header>
+  <main class="pg guide"><h3>How to use YouTube Downloader</h3>
+  <h4>Getting started</h4>
+  <p>Paste a link in the box at the top and press Add. A video, a playlist, a channel, or several links at once all
+    work. Paste adds whatever is on the clipboard.</p>
+  <p>Or share a video from another app: pick YouTube Downloader in its Share list.</p>
+  <p>Each video gets a card in the queue. Tap a card to change what you like, then press Download all.</p>
+  <p>The small tile at the top left of a card's picture shows where the video is from: YouTube, X, Instagram, TikTok,
+    SoundCloud, Spotify and the other sites below.</p>
+  <h4>Other sites</h4>
+  <p>Links from TikTok, Facebook, SoundCloud, Twitch (videos and clips), Niconico and the other listed sites work like
+    YouTube's, and so do most other video sites (whatever yt-dlp knows).</p>
+  <p>A channel, a user's page, a SoundCloud set or a Twitch videos page opens Choose videos, as a YouTube playlist
+    does.</p>
+  <p>SoundCloud has only sound: its cards are always Audio only.</p>
+  <h4>Spotify</h4>
+  <p>Paste a Spotify track, album, playlist or artist link (open.spotify.com/…, or a spotify: link). An album, a
+    playlist or an artist (their popular tracks) opens Choose videos.</p>
+  <p>Spotify's own sound is copy-protected, so the app finds the same recording on YouTube: an upload with the
+    track's title and artist, about as long, and not a cover, live, remix, sped-up or instrumental version unless
+    the track is one.</p></main><div class="fade"></div>` + NAV;
+
+/* ---- About ---------------------------------------------------------------------------------- */
+const about = idle + `<div class="scrim"></div><div class="dialog"><h3>YouTube Downloader v1.0.35</h3>
+  <p>Downloads videos from YouTube, X (Twitter), Instagram, TikTok, Facebook, SoundCloud, Twitch, Niconico and other
+    sites, and Spotify tracks (found on YouTube).</p>
+  <p>yt-dlp 2026.12.12 (kept in the app's storage)<br>ffmpeg: built in<br>JavaScript: QuickJS, built in</p>
+  <p>When downloads stop working, use Menu &gt; Update yt-dlp.</p>
+  <div class="acts"><span class="grow"></span><button class="btn pri s48" style="min-width:96px">Close</button></div>
+  </div>`;
+
+/* ---- the notification while downloading (drawn by Android, so only roughly like this) ----------- */
+const notif = running + `<div class="scrim"></div><div class="notif">
+  <div class="head"><img src="../../icon.png" alt=""><span>YouTube Downloader · now</span></div>
+  <b>How a mechanical watch works (animated)</b>
+  <p>Video · 96.2 MB of 228 MB · 6.3 MB/s · 0:21 left</p>
+  <div class="track"><i style="width:42%"></i></div>
+  <div class="foot"><span>2 more queued</span><button class="tb acc">Cancel</button></div></div>`;
+
+/* ---- the screens ----------------------------------------------------------------------------- */
+const SHOTS = [
+  ['queue', 1, 'dark', 'Queue', 'The window in one column: link row, queue, Download all.', idle],
+  ['running', 1, 'dark', 'While downloading', 'Progress on the card; Cancel wakes up.', running],
+  ['video', 1, 'dark', 'One video', 'Tap a card: its name, quality, format, subtitles, chapters, cut.', idle + videoSheet],
+  ['defaults', 2, 'dark', 'Defaults', 'The side panel as its own screen.', defaults],
+  ['activity', 2, 'dark', 'Activity', 'Pull the bottom bar up for the log.', activity],
+  ['menu', 2, 'dark', 'Menu', 'File, Queue, View and Help in one list.', menu],
+  ['picker', 3, 'dark', 'Choose videos', 'A playlist: tick the videos to add.', picker],
+  ['subs', 3, 'dark', 'Subtitles', 'The Subtitles window as a sheet.', subs],
+  ['cut', 3, 'dark', 'Cut the start and end', 'Preview, timeline with two handles, exact times.', cut],
+  ['empty', 4, 'dark', 'Empty queue', 'Start here, or share a link from another app.', empty],
+  ['light', 4, 'light', 'Light mode', 'The same screen in the light colours.', light],
+  ['audio', 4, 'light', 'One video: audio', 'A Spotify track: audio format, quality, cover, a cut.', light + audioSheet(0)],
+  ['dropdown', 4, 'light', 'A dropdown, open', 'Dropdowns open as the desktop ones do: a short list.', light + audioSheet(1)],
+  ['press', 5, 'dark', 'Long press', 'The right-click menu as a sheet, plus Remove.', press],
+  ['chapters', 5, 'dark', 'Chapters', 'The Chapters menu as a sheet.', chapters],
+  ['signins', 5, 'dark', 'Sign-ins', 'Each site signs in on its own page, inside the app.', signins],
+  ['names', 6, 'dark', 'File names', 'Asked before downloading, as on the desktop.', names],
+  ['review', 6, 'dark', 'Renaming them', 'Only those videos, each with its name box.', review],
+  ['stream', 6, 'dark', 'Add stream link (m3u8)', 'The same five fields.', stream],
+  ['guide', 7, 'dark', 'How to use', "The desktop's guide as one scrolling page.", guide],
+  ['about', 7, 'dark', 'About', 'What the app holds, and where to update yt-dlp.', about],
+  ['notif', 7, 'dark', 'Notification', 'While downloading in the background: progress and Cancel.', notif],
+];
+const q = new URLSearchParams(location.search), only = q.get('s'), b = q.get('b');
+document.body.classList.toggle('single', !!only);
+document.getElementById('board').innerHTML = SHOTS
+  .filter(s => only ? s[0] === only : b ? String(s[1]) === b : true)
+  .map(([id, , theme, title, note, html]) => `<div class="shot" id="${id}"><div class="cap"><b>${title}</b>` +
+    `<span>${note}</span></div><section class="phone ${theme}">${html}</section></div>`).join('');
+</script>
+</body>
+</html>

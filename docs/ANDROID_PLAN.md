@@ -1,0 +1,132 @@
+# YouTube Downloader for Android: analysis and plan
+
+Written 2026-12-21. Step 0 (the trial) is built: see "Step 0 results" under Steps.
+
+## 1. Is it possible?
+
+Yes. Apps like Seal and YTDLnis already run yt-dlp on Android phones. The question is how much of *this* app can come along.
+
+How the desktop app's ~13,700 lines split up:
+
+| Part | Files | Lines | On Android |
+|---|---|---|---|
+| Download core | engine, spotify, sites, extractors, playlist, subtitles, queue_store, names, ytdlp_loader | ~4,700 | **Kept as is** (Python, no window code). Small changes: file paths, file-name rules, ffmpeg/JS paths |
+| Window (Tk) | ui, widgets, queue_view, cutter, help, logins | ~6,100 | **Rewritten** as Android screens. The logic behind them (what a card shows, name checks, cut times) carries over |
+| Windows-only | screen_moves, resize_freeze, selfrepair, media (Windows audio), uitest | ~2,400 | **Dropped** or replaced by Android parts (Media3 player for previews) |
+| Tests | tests/test_units, test_fuzz, test_robust | | The core's tests keep running on the PC unchanged |
+
+So the tested core (link reading, the 20 sites, Spotify + YouTube Music matching, retries, the per-site lanes against bot checks) is reused. The screens are new.
+
+### What is harder on a phone
+
+1. **YouTube's JavaScript check.** yt-dlp needs a JavaScript runtime for full YouTube support (since 2025.11). On Windows that's deno.exe. Deno has no maintained Android build, but **QuickJS** (which yt-dlp supports with `--js-runtimes quickjs`) is a small C program that builds for Android. Seal users hit "No supported JavaScript runtime could be found" this year, so this has to be solved from day one. Step 0 proves it.
+2. **Running ffmpeg and QuickJS.** Android 10+ won't run programs from the app's own data folder. They must ship inside the APK as "native libraries" (`libffmpeg.so`, `libqjs.so`), which Android unpacks to a folder where running them is allowed. This is what Seal and youtubedl-android do.
+3. **Dailymotion.** It needs curl_cffi (browser impersonation), which has no Android build. Dailymotion may simply not work in the first versions.
+4. **Background time.** Android 15 gives a download service at most 6 hours per day in the background (`dataSync` type). That's plenty for normal use. Past it, the queue pauses with a notice and goes on the next time the app is opened.
+5. **Google Play won't take it.** Play forbids YouTube downloaders, and the adult sites make it worse. It ships as an APK from the GitHub releases, installed by hand. Google's developer verification for installed-by-hand apps (2026) is handled by a free "limited distribution" account (up to 20 devices) or the phone's "advanced flow" switch.
+6. **The repo is private.** An in-app "new version" check needs either public releases or a separate public releases repo.
+
+## 2. How it's built
+
+- **Screens:** Kotlin + Jetpack Compose, drawn with the desktop app's own colours and shapes (`ytdown/theme.py`), dark and light. No colours taken from the wallpaper: it should look like the desktop app.
+- **Core:** the existing Python package through **Chaquopy** (Python 3.13/3.14 inside the app, open source). Kotlin calls `engine` functions; progress comes back through a callback.
+- **yt-dlp:** the same separate `yt-dlp` zip as on Windows, kept in the app's files and loaded by `ytdlp_loader`. *Update yt-dlp* downloads a new one without updating the app, as today.
+- **ffmpeg + QuickJS:** own arm64 builds shipped as native libraries.
+- **Downloads** run in a foreground service with a notification (progress, Cancel). The queue is saved in the same `queue.json` format.
+- **Where files go:** first into the app's cache (ffmpeg needs real paths), then moved into `Download/YouTubeDownloader` (video) or `Music/YouTubeDownloader` (audio) through MediaStore, so no storage permission is needed and they show up in the gallery and music apps. A custom folder can be picked.
+- **Previews in the cutter:** Media3 (ExoPlayer) plays the stream directly; storyboard images from yt-dlp as today.
+- **Sign-ins:** the site opens in an in-app browser, the user signs in, and the app takes the cookies from it (simpler than on Windows).
+- **Size:** about 45 MB (Python ~15, ffmpeg ~20, yt-dlp 3, QuickJS 1), phones with 64-bit ARM only.
+
+Why not the youtubedl-android library (what Seal uses)? It gives yt-dlp + ffmpeg ready-made, but the app's own logic would have to be rewritten in Kotlin: Spotify matching, the site rules, the read cache, the bot-check lanes. Chaquopy keeps that code and its tests.
+
+## 3. Design
+
+The phone app looks like the desktop app (user's choice, 2026-12-21): the same colours (`ytdown/theme.py`, dark and light), the same words, the same icons, the same parts. Only the arrangement changes, because a phone is one narrow column.
+
+- **Pictures:** `android_design/board_1.png` to `board_7.png` (22 screens).
+- **Source:** `android_design/index.html`. Open it in a browser: `?s=queue` shows one screen alone at 360 x 800, `?b=2` shows one board.
+
+It is drawn at real phone size: 360 x 800 dp, the most common Android screen, in Roboto (Android's font, and the desktop app's too). Every screen was rendered and looked at, so nothing is cut off at that size. Two earlier tries were dropped: one used Android's stock look with tabs, the other squeezed the desktop window into small frames.
+
+### Where each part of the window goes
+
+| Desktop | Phone |
+|---|---|
+| Menu bar (File, Queue, View, Help) | The ⋮ menu in the top bar: one list with the entries a phone needs. Left out: Exit, the folder entries (the save folder is on the Defaults screen), Clear finished and Remove all (above the cards), Activity log (the bottom bar) |
+| File > New private window | **Private mode**, a switch in the menu, because a phone app has one window. Proposal: while it is on, the queue starts empty and nothing is kept; the normal queue comes back when it is switched off |
+| Link row: field, Paste, Add | The same row under the top bar |
+| "Queue", the count, Clear finished, Remove all | The same line above the cards |
+| Queue card | Thumbnail (site tile, mode icons), title in two lines, channel and length, status pill. Below: one line with what will be saved ("Video + audio · 1080p · MP4 · H.264") and the card's buttons as icons (Download, Retry, Open, Show in folder, with the desktop's own icons) |
+| The card's dropdowns, file name, Subtitles, Chapters, Cut, link and trash buttons | The **video sheet**: tap a card and it slides up from below |
+| Right-click menu | Long press on a card: a sheet with the same entries, plus Remove (the phone's card has no trash button). Also behind the ⋮ in the video sheet |
+| Defaults panel (right side) | The **Defaults** screen, behind the Defaults button in the top bar |
+| Summary line, Download all, Cancel | The bottom bar, always on screen |
+| Activity log | Pull the bottom bar up, or tap Activity |
+| Choose videos, Cut the start and end | Full screens with the same parts |
+| Subtitles window, Chapters menu | Sheets from below. Chapters stays open until Done, because it holds two choices |
+| File names window (before downloading) | A sheet with the same three answers: Fix and download, Let me rename them, Cancel |
+| The bar while renaming | The same bar above the cards; each card shows its name box with the desktop's line under it |
+| Sign-ins window | Its own screen, working differently (see "Only on the phone") |
+| Add stream link (m3u8) | A full screen with the same five fields; the hints sit under the fields |
+| How to use, About | A scrolling page; a small window |
+| Dropdown lists | The same short lists, opening under their box |
+
+### Details
+
+- **Modes** are written out as on the desktop cards: Video + audio, Video only, Audio only, Chapters only, as a two-by-two switch. The desktop's Defaults panel shortens them (Video, No audio, Audio, Chapters) because it is narrow. The phone has room for the full names, so the video sheet and Defaults both use them.
+- **Card buttons are icons** (user's choice, 2026-12-21). Worded buttons beside the full mode name would need a card about 48 dp taller, so fewer cards would fit. The video sheet keeps a worded Download.
+- **Sizes:** fields, dropdowns, list rows, menu entries and the main buttons are 48 dp tall. The card's own row (what will be saved + its buttons) is 40 dp. Titles are 15 sp, other text 13-14 sp, small notes 12 sp.
+- **While downloading** the card's bottom line shows the desktop's progress text ("Video · 96.2 MB of 228 MB · 6.3 MB/s · 0:21 left") over the 4 dp bar, and the pill shows the percentage. Download all reads "Downloading…" and Cancel lights up.
+- **Errors** show on the card in the desktop's words (two lines at most), with Retry.
+- **A long summary** ("1 done · 1 downloading · 1 ready · 1 cancelled") wraps to a second line.
+- **A long format** ("Video + audio · 1080p · WebM · VP9/AV1") is cut with "…" on the card; the video sheet shows it in full.
+
+### Only on the phone
+
+- **Sharing** from the YouTube, Spotify or TikTok app adds the link to the queue, as pasting it would, and opens the app. The empty queue says so.
+- **A notification** while downloading, with progress and Cancel. Android draws it, so the picture is only roughly right.
+- **Long press** takes the place of the right-click.
+- **Sign-ins per site.** A phone has no browser whose sign-ins the app could read. So each site (Instagram, X, TikTok, Facebook, Twitch, Niconico, Iwara) has its own Sign in button: the site's page opens inside the app and the app keeps that sign-in. A cookies.txt file can still be chosen.
+- **The guide's words** change where the phone differs: tap instead of click, long press instead of right-click, Menu instead of File / Queue / View / Help, no keyboard section.
+
+### Not drawn yet
+
+The tablet layout (from 600 dp wide: the desktop's two columns), how the main screen shows that Private mode is on, the Update yt-dlp window, and queue export / import (Android's own file picker).
+
+## 4. Steps
+
+| Step | What | Done when |
+|---|---|---|
+| 0. Trial (1-2 sessions) | Bare app: Chaquopy + yt-dlp zip + QuickJS + ffmpeg, one YouTube video at 1080p and one MP3 from Spotify on a real phone | Both files play; formats aren't missing (QuickJS works); APK size and start-up time measured |
+| 1. Core | Share from other apps, queue, download service with notification, MediaStore saving, Defaults screen, saved queue | Share a link from YouTube → file in Download; survives closing the app |
+| 2. Full features | The video sheet, playlist picker, Spotify albums/playlists, all 20 sites (Dailymotion if curl_cffi can be done), subtitles, covers and tags | The desktop's link list in tests/test_units passes on the phone |
+| 3. Cutter | Media3 player, storyboard timeline, handles, Exact/Fast | A cut file starts and ends where chosen |
+| 4. Polish | Sign-ins, Update yt-dlp, How to use, About, tablet layout, light mode | — |
+| 5. Release | Signed APK on GitHub releases, version check | Installs on the user's phone and updates itself |
+
+### Step 0 results (2026-12-21, Xiaomi 14T Pro, Android 16)
+
+The trial app is in `android/` (Kotlin + Compose screen, Chaquopy 17.2 with Python 3.13, the shared `ytdown/` core copied in at build time, the same `dist/yt-dlp` zip). Debug APK 69 MB.
+
+- **Start:** screen up in 0.8 s; Python + core + yt-dlp ready 1.2-1.7 s after launch.
+- **QuickJS:** QuickJS-ng 0.18.0's static Linux build runs on Android as it is (no own build needed). YouTube lists every quality (2160p down), so the JavaScript checks are solved.
+- **ffmpeg:** youtubedl-android's ffmpeg 7.1.1 (Maven Central). Its library zip holds file links (unpacked as links, not text files) and needs five libraries it doesn't carry: `libc++_shared.so` (from the NDK) and four from youtubedl-android's Python package (`libandroid-posix-semaphore`, `libandroid-support`, `libcrypto.so.3`, `libexpat.so.1`), which the build takes out into `ffmpeg-extra.zip`.
+- **Downloads:** YouTube 1080p H.264 + AAC, 84.5 MB at 17.6 MB/s, 22 s from tap to file in `Download/YouTubeDownloader`. Spotify track → MP3 with cover, 28 s, in `Music/YouTubeDownloader`.
+- **Slow part:** reading a YouTube link takes 15-16 s (PC: about 3 s). 8.6 s is QuickJS solving the check, 3.75 s the core's own pauses between requests. yt-dlp's preprocessed-player cache is off for QuickJS (`_ENABLE_PREPROCESSED_PLAYER_CACHE`).
+- **Without QuickJS** (2026-12-22, phone unlocked; 3 videos read both ways): the same qualities every time (2160p music video, 2160p film, 240p "Me at the zoo"), 1-8 fewer formats, 3.0-3.9 s instead of 14.7 s. A 1080p download without it: 84.5 MB in 10.3 s with the read, up to 36.8 MB/s, no slowdown. The PC needs no runtime either (yt-dlp only looks for Deno by default and the PC has none). So step 1: read without QuickJS first and use it only when formats are missing or YouTube refuses; keep it in the app (2.5 MB) for that. Not tested: age-restricted, members-only and signed-in videos.
+- **Screen off:** with the phone locked, Android cut the app's network a few seconds in (every read failed with "No address associated with hostname"). Step 1's download service with a notification is required, not optional.
+- **Test runs from the PC:** `adb shell am start -n app.ytdown/.MainActivity --es trial "video|<link>;mp3|<link>;profile|<link>"`, log with `adb logcat -s ytdown`.
+
+Testing: the Python core's tests keep running on the PC; the app is tested on the user's phone over USB with adb (no emulator, user's choice 2026-12-21).
+
+## 5. Decisions for the user
+
+1. Which phone (model, Android version)? Sets the lowest Android version (Chaquopy needs Android 7+; Android 8+ suggested).
+2. Same repo (an `android/` folder beside the Windows app) or a new repo? Same repo is suggested so both share `ytdown/`.
+3. Keep the adult sites in the Android version?
+4. Is the cutter needed in the first version, or later?
+5. Public releases (for the update check) or keep the repo private?
+6. Name and icon: same as on Windows?
+
+Needed on this PC: Android Studio (or just the SDK + an emulator, ~10 GB), and the Android NDK to build ffmpeg and QuickJS.

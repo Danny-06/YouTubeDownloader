@@ -93,7 +93,11 @@ def resource_path(name):
 
 
 def find_ffmpeg():
-    """Bundled ffmpeg in the exe, else imageio-ffmpeg's, else None (yt-dlp then tries PATH)."""
+    """Bundled ffmpeg in the exe, else imageio-ffmpeg's, else None (yt-dlp then tries PATH). The Android app says
+    where its own is with YTD_FFMPEG (a folder with ffmpeg and ffprobe beside it)."""
+    own = os.environ.get("YTD_FFMPEG")
+    if own and os.path.isfile(own):
+        return own
     selfrepair.ensure()  # (every use of yt-dlp and ffmpeg comes through here)
     if is_frozen():
         path = resource_path("ffmpeg.exe")
@@ -125,8 +129,11 @@ def base_options():
     if ffmpeg:
         opts["ffmpeg_location"] = ffmpeg
     deno = find_deno()
+    quickjs = os.environ.get("YTD_QUICKJS")  # the Android app's (deno has no Android build)
     if deno:
         opts["js_runtimes"] = {"deno": {"path": deno}}
+    elif quickjs and os.path.isfile(quickjs):
+        opts["js_runtimes"] = {"quickjs": {"path": quickjs}}
     return opts
 
 
