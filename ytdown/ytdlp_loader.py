@@ -190,6 +190,9 @@ def first_run_window():
     root.title(f"YouTube Downloader v{VERSION}")
     root.geometry("520x250")
     root.resizable(False, False)
+    from . import opening_window
+
+    opening_window.close_when_shown(root)
     ok = {"done": False}
     ctk.CTkLabel(root, text="yt-dlp is needed", font=("Segoe UI", 18, "bold"), anchor="w").pack(
         fill="x", padx=24, pady=(22, 4))

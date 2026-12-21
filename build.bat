@@ -18,7 +18,10 @@ for /f "delims=" %%F in ('.venv\Scripts\python.exe -c "import imageio_ffmpeg;pri
 
 rem unpacked into %LOCALAPPDATA%\YouTubeDownloader\runtime, not %TEMP%: temp cleaners (Storage Sense, cleanup
 rem tools) empty %TEMP% while the app runs, which takes ffmpeg and the HTTPS certificates away from it
-.venv\Scripts\pyinstaller.exe --noconfirm --clean --onefile --windowed ^
+rem ytdown\opening_window.py runs PyInstaller with the small "Opening..." window shown while the exe unpacks itself
+.venv\Scripts\python.exe ytdown\opening_window.py --title "YouTube Downloader" --icon icon.png --theme ytdown.theme ^
+    --settings "%%APPDATA%%/YouTubeDownloader/settings.json:dark" -- ^
+    --noconfirm --clean --onefile --windowed ^
     --name YouTubeDownloader ^
     --runtime-tmpdir "%%LOCALAPPDATA%%\YouTubeDownloader\runtime" ^
     --add-binary "build\ffmpeg.exe;." ^

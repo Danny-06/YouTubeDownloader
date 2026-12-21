@@ -68,8 +68,13 @@ def selftest(url, outdir):
 
 
 def main():
+    from ytdown import opening_window
+
+    if sys.argv[1:] not in ([], ["--private"]):  # a test or a command: no "Opening…" window
+        opening_window.close_now()
     if ytdlp_loader.needed():
         if sys.argv[1:] not in ([], ["--private"]) or not ytdlp_loader.first_run_window():
+            opening_window.close_now()
             return
         ytdlp_loader.setup()
     if len(sys.argv) == 4 and sys.argv[1] == "--selftest":

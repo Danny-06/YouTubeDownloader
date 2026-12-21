@@ -2209,7 +2209,11 @@ def run(private=False):
     root = ctk.CTk()
     from .resize_freeze import install as freeze_layout_while_resized
     freeze_layout_while_resized(root)   # every window: laid out once when a resize by hand ends, not per pixel
-    App(root, private)
+    from .opening_window import close_when_shown
+    try:
+        App(root, private)
+    finally:
+        close_when_shown(root)   # the "Opening…" window goes once this one is on screen (at once if App failed)
     root.mainloop()
 
 
