@@ -189,6 +189,7 @@ The app has its real screens now (Compose, the design's sizes and the desktop's 
 
 **Released:** 1.0.0 on 2026-12-22 (`android-v1.0.0`, APK SHA-256 `fc72d0069029d7a980e3f178401087a5a52cb8e6b0207016b5355be6b352f55b`), installed on the user's phone; About, the update check against GitHub and a download checked there.
 1.0.1 on 2026-12-22 (`android-v1.0.1`, APK SHA-256 `c356c866d6b0cdf324e9b6636467ede0e015019fed0e53958f1432ddf110f162`): TNAFlix / EMPFlix links with a language folder (`/es/…`) read by their own reader (the title had a " (1)", no qualities); tried in the test app with the user's link.
+1.0.2 on 2026-12-22 (`android-v1.0.2`, APK SHA-256 `8e9e47484a08524ae58c0b2543c14320cc6af69704d0c5970dc42b11800604b5`): an app update or Update yt-dlp downloading shows its progress in a box of its own under the Queue header (what, %, bar, sizes); before, only the Activity log said it. Tried in the test app with a slow fake release (adb reverse + `files/tests/releases_url`). The box shows from the update after this one (the installed version does the downloading).
 
 **Test builds** (`assembleDebug`) are a separate app: id `app.ytdown.debug`, named "YouTube Downloader (test)", version `<version>-test`, debuggable (run-as, `files/tests` hooks). They install beside the release without touching it or its data. Start them with `am start -n app.ytdown.debug/app.ytdown.MainActivity`. They don't run the daily update check (a release installed from there would replace the user's real app).
 
