@@ -114,21 +114,41 @@ def find_ffmpeg():
 
 
 def find_deno():
-    """Optional deno.exe next to the app lets yt-dlp solve YouTube's JS challenges."""
+    """Optional deno.exe next to the app (put there by hand or by Help > Download deno) lets yt-dlp solve YouTube's
+    JS challenges."""
     path = os.path.join(app_dir(), "deno.exe")
+    if os.path.isfile(path + ".new"):  # (downloaded while the old one ran)
+        from . import deno_loader
+
+        deno_loader.take_new()
+    return path if os.path.isfile(path) else None
+
+
+def find_quickjs():
+    """QuickJS-ng: built into the exe (build.bat, get_quickjs.py), build\\qjs.exe when run from the source, or the
+    Android app's (YTD_QUICKJS). None: there is none."""
+    own = os.environ.get("YTD_QUICKJS")
+    if own:
+        return own if os.path.isfile(own) else None
+    if is_frozen():
+        path = resource_path("qjs.exe")
+        if not os.path.isfile(path):
+            selfrepair.check()  # deleted by a temp cleaner: put back from the exe
+        return path if os.path.isfile(path) else None
+    path = os.path.join(app_dir(), "build", "qjs.exe")
     return path if os.path.isfile(path) else None
 
 
 def js_runtime():
-    """The JavaScript runtime yt-dlp can solve YouTube's checks with: deno.exe next to the app, deno on the PATH, or
-    the Android app's QuickJS (deno has no Android build). None: there is none. Looked for only when a read needs
-    one (see base_options)."""
+    """The JavaScript runtime yt-dlp can solve YouTube's checks with: deno (next to the app or on the PATH; about
+    three times as quick) or else the QuickJS built into the app. None: there is none. Looked for only when a read
+    needs one (see base_options)."""
     import shutil
     deno = find_deno() or shutil.which("deno")
     if deno:
         return {"deno": {"path": deno}}
-    quickjs = os.environ.get("YTD_QUICKJS")
-    if quickjs and os.path.isfile(quickjs):
+    quickjs = find_quickjs()
+    if quickjs:
         return {"quickjs": {"path": quickjs}}
     return None
 

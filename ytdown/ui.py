@@ -19,7 +19,7 @@ from . import engine as E
 from . import names as N
 from . import procs
 from . import selfrepair
-from . import ytdlp_loader
+from . import deno_loader, ytdlp_loader
 from .version import VERSION
 from . import theme as T
 from .logins import LoginsDialog, describe as describe_logins
@@ -478,6 +478,8 @@ class App:
             {"label": "How to use", "command": self.show_guide, "accel": "F1"},
             None,
             {"label": "Update yt-dlp…", "command": self.update_ytdlp, "enabled": lambda: not busy()},
+            {"label": "Download deno…", "command": self.download_deno,
+             "enabled": lambda: not getattr(self, "_deno_busy", False)},
             {"label": "Open app folder", "command": lambda: os.startfile(ytdlp_loader.app_dir())},
             {"label": "Open settings folder", "command": self.open_settings_folder},
             None,
@@ -2016,7 +2018,8 @@ class App:
                          "and Spotify tracks (found on YouTube).\n\n"
                          f"yt-dlp {yt_dlp.version.__version__}  ({source})\n"
                          f"ffmpeg: {'built in' if E.find_ffmpeg() else 'not found'}\n"
-                         f"deno: {'next to the app, used when YouTube needs it' if E.find_deno() else 'not installed (optional)'}\n\n"
+                         f"QuickJS: {'built in, used when YouTube needs it' if E.find_quickjs() else 'not found'}\n"
+                         f"deno: {'next to the app, used instead of QuickJS' if E.find_deno() else 'not installed (optional, quicker than QuickJS)'}\n\n"
                          "When downloads stop working, use Help > Update yt-dlp.",
                          [("Close", None, "primary")], width=480)
 
@@ -2081,6 +2084,89 @@ class App:
                                   [("Later", None, "ghost"), ("Restart now", "go", "primary")], width=480)
         if choice == "go":
             self.on_close(ask=False, then=lambda: ytdlp_loader.restart(*(["--private"] if self.private else [])))
+
+    # ---- deno (optional, for YouTube's JavaScript checks) ----------------------------------------------------------
+    DENO_USE = ("When YouTube holds back a video's formats, the app reads it again and solves YouTube's JavaScript "
+                "checks, with the QuickJS built into the app or, about three times as quick, with deno. Most videos "
+                "need neither.")
+
+    def download_deno(self):
+        if getattr(self, "_deno_busy", False):
+            return
+        self._deno_busy = True
+        self.log("info", "Checking deno…")
+
+        def work():
+            installed = deno_loader.installed_version()
+            try:
+                latest = deno_loader.latest_version()
+            except Exception as ex:
+                latest = None
+                self.call_soon(self.log, "error", "Couldn't check for deno's newest version", str(ex))
+            self.call_soon(self._deno_checked, installed, latest)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _deno_checked(self, installed, latest):
+        self._deno_busy = False
+        remove = ("Remove deno", "remove", "ghost")
+        if installed and (not latest or deno_loader.version_key(latest) <= deno_loader.version_key(installed)):
+            self.log("ok", "deno is up to date" if latest else "deno is installed", installed)
+            choice = ChoiceDialog.ask(self.root, "deno is up to date" if latest else "deno is installed",
+                                      f"You have deno {installed} next to the app. {self.DENO_USE}",
+                                      [remove, ("OK", None, "primary")], width=480)
+        elif installed:
+            choice = ChoiceDialog.ask(self.root, "Update deno?",
+                                      f"Version {latest} is available (you have {installed}). It's downloaded from "
+                                      "Deno's official releases on GitHub (about 45 MB) and checked before it's used.",
+                                      [remove, ("Not now", None, "ghost"), ("Update", "go", "primary")], width=480)
+        elif latest:
+            choice = ChoiceDialog.ask(self.root, "Download deno?",
+                                      f"{self.DENO_USE} deno {latest} is downloaded from Deno's official releases on "
+                                      "GitHub (about 45 MB; 100 MB next to the app) and checked before it's used.",
+                                      [("Not now", None, "ghost"), ("Download", "go", "primary")], width=480)
+        else:
+            return  # (offline, and nothing to update or remove: the log says why)
+        if choice == "go":
+            self._deno_download(latest)
+        elif choice == "remove":
+            self._deno_remove()
+
+    def _deno_download(self, latest):
+        self._deno_busy = True
+        self.log("info", f"Downloading deno {latest}…")
+
+        def work():
+            last = [0.0]
+
+            def progress(f):
+                if f - last[0] >= 0.25:
+                    last[0] = f
+                    self.call_soon(self.log, "info", f"Downloading deno… {f * 100:.0f}%")
+            try:
+                version = deno_loader.download(progress)
+            except PermissionError:
+                self.call_soon(self.log, "error", "Couldn't save deno",
+                               f"No permission to write in {ytdlp_loader.app_dir()}. Move the app to a folder "
+                               "you can write to (for example Documents) and try again.")
+            except Exception as ex:
+                self.call_soon(self.log, "error", "deno download failed", str(ex))
+            else:
+                self.call_soon(self.log, "ok", f"deno {version} is ready",
+                               "used for the videos YouTube holds formats back on")
+            finally:
+                self.call_soon(setattr, self, "_deno_busy", False)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _deno_remove(self):
+        try:
+            deno_loader.remove()
+        except PermissionError:
+            self.log("error", "Couldn't remove deno", "It's checking a video right now: try again in a moment.")
+            return
+        except OSError as ex:
+            self.log("error", "Couldn't remove deno", str(ex))
+            return
+        self.log("ok", "deno removed", "Help > Download deno brings it back")
 
     def save(self):
         if not hasattr(self, "site_defaults") or self.private:

@@ -633,8 +633,104 @@ def js_on_demand():
         eq(E.base_options()["js_runtimes"], {}, "base_options: no runtime (yt-dlp would look for deno on the PATH)")
     finally:
         E.js_runtime = real[1]
+    # which runtime: deno first (quicker), the built-in QuickJS without it, nothing when neither is there
+    import shutil
+    saved = E.find_deno, E.find_quickjs, shutil.which
+    try:
+        for deno, on_path, qjs, want in (("C:/app/deno.exe", None, "C:/q/qjs.exe", "deno"),
+                                         (None, "C:/bin/deno.exe", "C:/q/qjs.exe", "deno"),
+                                         (None, None, "C:/q/qjs.exe", "quickjs"), (None, None, None, None)):
+            E.find_deno, E.find_quickjs = (lambda d=deno: d), (lambda q=qjs: q)
+            shutil.which = lambda name, p=on_path: p
+            got = E.js_runtime()
+            eq(next(iter(got)) if got else None, want, f"js_runtime with deno={deno} PATH={on_path} qjs={qjs}")
+    finally:
+        E.find_deno, E.find_quickjs, shutil.which = saved
     need(E._held_back("n challenge solving failed: Some (or all) formats may be missing."), "_held_back n")
     need(not E._held_back(always), "_held_back ignores the every-read warning")
+
+
+def deno_download(workdir):
+    """Help > Download deno, offline: the checksum file's two layouts, a wrong checksum, a file that isn't a release,
+    the old deno running while it's replaced, and Remove (the network is a stand-in serving made-up files)."""
+    import hashlib
+    import io
+    import zipfile
+
+    from ytdown import deno_loader as D
+
+    h = "EFDEB5D780FABA02B4AF2DDDAAAE6B360C188F97F0E43774DF56E0240B7AEADE"
+    eq(D.expected_sha256(f"\nAlgorithm : SHA256\nHash      : {h}\nPath      : C:\\a\\deno.zip\n"), h.lower(),
+       "PowerShell layout")
+    eq(D.expected_sha256(f"{h.lower()} *deno-x86_64-pc-windows-msvc.zip"), h.lower(), "sha256sum layout")
+    eq(D.expected_sha256("nothing here"), None, "no checksum")
+
+    folder = os.path.join(workdir, "deno_app")
+    os.makedirs(folder, exist_ok=True)
+    real = D.app_dir, D._get, D.version_of
+    D.app_dir = lambda: folder
+    served = {}
+
+    class Reply(io.BytesIO):
+        headers = {}
+
+        def __enter__(self):
+            self.headers = {"Content-Length": str(len(self.getvalue()))}
+            return self
+
+        def __exit__(self, *a):
+            self.close()
+    D._get = lambda url, timeout=30: Reply(served[url.rsplit("/", 1)[-1]])
+    D.version_of = lambda exe: "9.9.9" if os.path.isfile(exe) and open(exe, "rb").read(4) == b"MZ\x90\x00" else None
+
+    def release(exe=b"MZ\x90\x00 fake deno", name="deno.exe", good_sum=True):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr(name, exe)
+        data = buf.getvalue()
+        served[D.ASSET] = data
+        digest = hashlib.sha256(data if good_sum else b"other").hexdigest().upper()
+        served[D.ASSET + ".sha256sum"] = f"Algorithm : SHA256\nHash      : {digest}\n".encode()
+
+    def leftovers():
+        return sorted(n for n in os.listdir(folder) if n != "deno.exe")
+    try:
+        release()
+        eq(D.download(), "9.9.9", "download: version")
+        need(os.path.isfile(D.path()), "download: deno.exe next to the app")
+        eq(leftovers(), [], "download: nothing else left")
+        for what, kw, msg in (("wrong checksum", {"good_sum": False}, "checksum"),
+                              ("not a release", {"name": "other.exe"}, "isn't a deno release"),
+                              ("doesn't start", {"exe": b"not an exe"}, "doesn't start")):
+            release(**kw)
+            try:
+                D.download()
+                need(False, f"{what}: no error")
+            except RuntimeError as ex:
+                need(msg in str(ex), f"{what}: said {ex}")
+            eq(leftovers(), [], f"{what}: nothing left behind")
+            need(open(D.path(), "rb").read() == b"MZ\x90\x00 fake deno", f"{what}: the good deno stays")
+        # the old one running (held open: Windows won't replace it): the new one waits, then goes in place
+        release(exe=b"MZ\x90\x00 newer deno")
+        held = open(D.path(), "rb")
+        try:
+            eq(D.download(), "9.9.9", "while running: version")
+            eq(leftovers(), ["deno.exe.new"], "while running: the new one waits")
+        finally:
+            held.close()
+        real_app = E.app_dir
+        E.app_dir = lambda: folder
+        try:
+            eq(E.find_deno(), D.path(), "find_deno after the old one stopped")
+        finally:
+            E.app_dir = real_app
+        need(open(D.path(), "rb").read() == b"MZ\x90\x00 newer deno", "the waiting one is in place")
+        eq(leftovers(), [], "nothing waiting any more")
+        D.remove()
+        eq(os.listdir(folder), [], "Remove deletes deno")
+        D.remove()  # (nothing there: no error)
+    finally:
+        D.app_dir, D._get, D.version_of = real
 
 
 def main():
@@ -651,6 +747,7 @@ def main():
     r.case("spotify", spotify)
     r.case("review fixes", review_fixes, workdir)
     r.case("js on demand", js_on_demand)
+    r.case("deno download", deno_download, workdir)
     r.finish()
 
 

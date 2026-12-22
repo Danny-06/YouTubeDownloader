@@ -155,8 +155,9 @@ GUIDE = [
         "while before going on. Other sites can be limiting too, and the card says which. Videos that couldn't be "
         "read because of it, or while the internet was down, say Not loaded: use Retry on the card, or Retry failed "
         "in the Queue menu.",
-        "If some formats are missing, put deno.exe (from deno.com) next to the app; it's used only for the videos "
-        "YouTube holds formats back on.",
+        "When YouTube holds back a video's formats, the app reads it again and solves YouTube's JavaScript checks with "
+        "the QuickJS built into it. Help > Download deno gets deno, which does the same about three times as quick "
+        "(or put deno.exe from deno.com next to the app); the same window updates or removes it.",
     ]),
     ("Where things are kept", [
         "Settings: %APPDATA%\\YouTubeDownloader\\settings.json (Help > Open settings folder).",

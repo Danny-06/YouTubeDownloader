@@ -1,6 +1,6 @@
 # YouTube Downloader
 
-A Windows app built on [yt-dlp](https://github.com/yt-dlp/yt-dlp). `dist\YouTubeDownloader.exe` has ffmpeg built in. yt-dlp is the separate file `dist\yt-dlp` next to it, so it can be updated or replaced without rebuilding. Copy both files anywhere; nothing else needs installing. If `yt-dlp` is missing, the exe offers to download it.
+A Windows app built on [yt-dlp](https://github.com/yt-dlp/yt-dlp). `dist\YouTubeDownloader.exe` has ffmpeg and QuickJS built in. yt-dlp is the separate file `dist\yt-dlp` next to it, so it can be updated or replaced without rebuilding. Copy both files anywhere; nothing else needs installing. If `yt-dlp` is missing, the exe offers to download it.
 
 ## Using it
 
@@ -41,7 +41,7 @@ A Windows app built on [yt-dlp](https://github.com/yt-dlp/yt-dlp). `dist\YouTube
 
 YouTube changes often. Use **Help > Update yt-dlp**: it downloads the newest release from GitHub, checks it against the release's SHA-256 list, and switches to it on restart. Or replace the `yt-dlp` file next to the exe with the newest `yt-dlp` (platform-independent) file from the [releases page](https://github.com/yt-dlp/yt-dlp/releases).
 
-If formats go missing, put a [deno](https://deno.com) `deno.exe` next to the exe. The app reads YouTube without it first (quicker, and normally the same qualities) and uses it for YouTube's JavaScript checks only when a video's formats are held back.
+The app reads YouTube without a JavaScript runtime first (quicker, and normally the same qualities). When YouTube holds a video's formats back, it reads it again and solves YouTube's JavaScript checks with [QuickJS-ng](https://github.com/quickjs-ng/quickjs), built into the exe (`get_quickjs.py` pins its version and SHA-256), or with [deno](https://deno.com) when there is one, which is about three times as quick. **Help > Download deno** downloads deno from its official GitHub releases (about 45 MB), checks it against the release's SHA-256 and puts `deno.exe` next to the exe; the same window updates or removes it. A `deno.exe` put there by hand works the same.
 
 "Sign in to confirm you're not a bot" means YouTube is limiting this computer for a while, not that the video is gone. Videos hit by it while loading are marked *Not loaded* instead of *Unavailable* and can be loaded again with Retry. During a download run the queue stops and keeps the rest waiting.
 

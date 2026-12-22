@@ -391,7 +391,11 @@ def run(outdir):
                              ("subtitles", lambda: app.open_subtitles(it)),
                              ("defaults subtitles", app._defaults_subtitles),
                              ("stream link", app.add_stream), ("cutter", lambda: app.open_cutter(it)),
-                             ("remove question", app.remove_all)):
+                             ("remove question", app.remove_all),
+                             # Help > Download deno's three answers (versions made up: no network)
+                             ("deno download", lambda: app._deno_checked(None, "2.9.9")),
+                             ("deno update", lambda: app._deno_checked("2.9.8", "2.9.9")),
+                             ("deno up to date", lambda: app._deno_checked("2.9.9", "2.9.9"))):
                 before = len(opened)
                 fn()
                 idle(root, 1.5)
