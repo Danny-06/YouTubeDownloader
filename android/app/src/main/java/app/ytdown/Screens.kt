@@ -124,11 +124,22 @@ class Screen(j: JSONObject) {
     val ask: String = j.optString("ask")  // a video link with a playlist in it: asked about
     val picker: String = j.optString("picker")  // a read playlist waiting in Choose videos
     val xBird = j.optBoolean("x_bird")  // Menu > Twitter bird and name for X posts
+    val updating = j.optBoolean("updating")  // Update yt-dlp is checking or downloading
+    val updateAsk = j.optJSONArray("update_ask")  // [number, title, text, keep, go, action], or null
 }
 
 /** Menu > Twitter bird and name for X posts, as the last state said (the badges read it). */
 object XBird {
     var on by mutableStateOf(false)
+}
+
+/** What the menu needs from the last state: Update yt-dlp waits while videos download or it's already busy (the
+ *  desktop's Help menu does). asked: its last question shown (once per app process, also when the screen is made
+ *  again). */
+object MenuState {
+    var busy by mutableStateOf(false)
+    var updating by mutableStateOf(false)
+    var asked = 0
 }
 
 // Twitter's bird: the "twitter" icon of Font Awesome Free 5 (CC BY 4.0, fontawesome.com) in a 512 x 512 box (the
@@ -177,6 +188,7 @@ interface Actions {
     fun retryFailed()
     fun openSignins()  // (Menu > Sign-ins)
     fun setXBird(on: Boolean)  // (Menu > Twitter bird and name for X posts)
+    fun updateYtdlp()  // (Menu > Update yt-dlp…)
 }
 
 // ---- small parts ---------------------------------------------------------------------------------------------------
@@ -386,6 +398,9 @@ fun TopBar(act: Actions) {
                                      }
                                  })
                 DropdownMenuItem({ Text("Clear finished", color = C.Text) }, { menu = false; act.clearFinished() })
+                val canUpdate = !MenuState.busy && !MenuState.updating
+                DropdownMenuItem({ Text("Update yt-dlp…", color = if (canUpdate) C.Text else C.Muted) },
+                                 { menu = false; act.updateYtdlp() }, enabled = canUpdate)
             }
         }
     }
@@ -553,7 +568,8 @@ fun ActivityPanel(screen: Screen, act: Actions) {
 }
 
 /** A question before something that can't be undone (the desktop's ChoiceDialog): [title, text, keep, do it]. */
-class Question(val title: String, val text: String, val keep: String, val go: String, val action: () -> Unit)
+class Question(val title: String, val text: String, val keep: String, val go: String,
+               val goKind: String = "danger", val action: () -> Unit)
 
 @Composable
 fun QuestionDialog(q: Question, close: () -> Unit) {
@@ -566,7 +582,7 @@ fun QuestionDialog(q: Question, close: () -> Unit) {
                 Alignment.End)) {
                 // (no "keep" answer: a message with only OK)
                 if (q.keep.isNotEmpty()) Btn(q.keep, close, kind = "ghost", height = 40.dp)
-                Btn(q.go, { close(); q.action() }, kind = if (q.keep.isEmpty()) "primary" else "danger", height = 40.dp)
+                Btn(q.go, { close(); q.action() }, kind = if (q.keep.isEmpty()) "primary" else q.goKind, height = 40.dp)
             }
         }
     }

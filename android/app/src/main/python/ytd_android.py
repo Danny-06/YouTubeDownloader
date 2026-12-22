@@ -51,8 +51,8 @@ def setup(files_dir, native_dir, cache_dir, extra_zip):
     os.environ["YTD_FFMPEG"] = os.path.join(tools, "ffmpeg")
     os.environ["YTD_QUICKJS"] = os.path.join(tools, "qjs")
     os.environ.setdefault("TMPDIR", cache_dir)
-    # yt-dlp: the same separate zip as on Windows (Update yt-dlp replaces it without updating the app)
-    zip_path = os.path.join(files_dir, "yt-dlp.zip")
+    # yt-dlp: the same separate zip as on Windows; Menu > Update yt-dlp gets a newer one without updating the app
+    zip_path = pick_ytdlp(files_dir, report)
     if zip_path not in sys.path:
         sys.path.insert(0, zip_path)
     t1 = time.perf_counter()
@@ -62,6 +62,46 @@ def setup(files_dir, native_dir, cache_dir, extra_zip):
     report.append(f"core + yt-dlp {yt_dlp.version.__version__} imported in {time.perf_counter() - t1:.1f} s")
     _ready = True
     return "\n".join(report)
+
+
+UPDATED = "yt-dlp-updated.zip"  # what Menu > Update yt-dlp got (a finished download waits as .new for the next start)
+
+
+def zip_version(path):
+    """The version a yt-dlp zip says it is ("" when it can't be read)."""
+    import re
+
+    try:
+        with zipfile.ZipFile(path) as z:
+            text = z.read("yt_dlp/version.py").decode("utf-8", "replace")
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return ""
+    m = re.search(r"""^__version__\s*=\s*['"]([^'"]+)""", text, re.M)
+    return m.group(1) if m else ""
+
+
+def pick_ytdlp(files_dir, report=None):
+    """The yt-dlp zip to use: the app's own (yt-dlp.zip, copied from the app at each app update) or the one Update
+    yt-dlp got, whichever is newer. An updated one that the app has caught up with is deleted, so an app update
+    never goes back to an older yt-dlp and an old update never hides a newer app's."""
+    from ytdown import ytdlp_loader as L
+
+    own = os.path.join(files_dir, "yt-dlp.zip")
+    updated = os.path.join(files_dir, UPDATED)
+    new = updated + ".new"
+    if os.path.isfile(new):
+        if L.is_valid(new):
+            os.replace(new, updated)
+        else:
+            os.remove(new)
+    if os.path.isfile(updated):
+        mine, theirs = zip_version(own), zip_version(updated)
+        if L.is_valid(updated) and L.version_key(theirs) > L.version_key(mine):
+            return updated
+        os.remove(updated)
+        if report is not None:
+            report.append(f"updated yt-dlp {theirs or '?'} removed: the app's own {mine} is as new")
+    return own
 
 
 def _unzip_with_links(packed, dest):

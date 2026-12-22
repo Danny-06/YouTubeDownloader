@@ -30,6 +30,7 @@ _items = []
 _version = 0
 _store = None
 _settings_path = None
+_files_dir = None
 _site_defaults = {}
 _defaults_site = "youtube"
 _to_load = deque()
@@ -42,12 +43,13 @@ _log = deque(maxlen=LOG_KEEP)  # (time, level, title, detail)
 # ---- start, settings ---------------------------------------------------------------------------------------------
 def start(data_dir):
     """Load the defaults and the saved queue (once per app process). Returns how many videos came back."""
-    global _store, _settings_path
+    global _store, _settings_path, _files_dir
     with _lock:
         if _store is not None:
             return len(_items)
         os.makedirs(data_dir, exist_ok=True)
         _settings_path = os.path.join(data_dir, "settings.json")
+        _files_dir = os.path.dirname(data_dir)  # (the app's files folder: yt-dlp updates go there)
         _load_settings()
         _load_signins()
         _store = Q.QueueStore(data_dir)
@@ -465,6 +467,8 @@ def state(known=-1):
             "reading": _reading, "ask": _asks[0] if _asks else "",
             "picker": min(_lists, key=int) if _lists else "",
             "x_bird": E.twitter_name,
+            # Update yt-dlp: whether it's checking or downloading, and its latest question (asked once per number)
+            "updating": _update["busy"], "update_ask": _update["ask"] or "",
         })
 
 
@@ -474,6 +478,108 @@ def set_x_bird(on):
         E.twitter_name = bool(on)
         _save_settings()
         _touch()  # (the cards' badges and texts)
+
+
+# ---- Menu > Update yt-dlp (the desktop's Help > Update yt-dlp, same words) ----------------------------------------
+# The check and the download run on their own threads; their questions reach the screen in state() as
+# [number, title, text, keep, go, action]: action "" (only OK), "download:<version>" or "restart".
+_update = {"busy": False, "ask": None, "n": 0}
+
+
+def _update_ask(title, text, keep, go, action=""):
+    with _lock:
+        _update["n"] += 1
+        _update["ask"] = [_update["n"], title, text, keep, go, action]
+        _touch_quiet()
+
+
+def _downloading():
+    return any(it.status in ("queued", "downloading", "processing") for it in _items)
+
+
+def update_ytdlp():
+    """Menu > Update yt-dlp…: ask GitHub for the newest release."""
+    import yt_dlp
+    from ytdown import ytdlp_loader as L
+
+    with _lock:
+        if _update["busy"]:
+            return
+        _update["busy"] = True
+        _touch_quiet()
+    current = yt_dlp.version.__version__
+    log("info", "Checking for a newer yt-dlp…", f"installed: {current}")
+
+    def work():
+        try:
+            latest = L.latest_version()
+        except Exception as ex:
+            log("error", "Couldn't check for updates", str(ex))
+            return
+        finally:
+            with _lock:
+                _update["busy"] = False
+                _touch_quiet()
+        if L.version_key(latest) <= L.version_key(current):
+            log("ok", "yt-dlp is up to date", current)
+            _update_ask("yt-dlp is up to date", f"You have the newest version ({current}).", "", "OK")
+        else:
+            _update_ask("Update yt-dlp?", f"Version {latest} is available (you have {current}). It's downloaded from "
+                        "the official yt-dlp releases on GitHub and checked before it's used. The app restarts to "
+                        "switch to it.", "Not now", "Update", f"download:{latest}")
+    threading.Thread(target=work, name="ytdlp-check", daemon=True).start()
+
+
+def ytdlp_download(latest):
+    """The Update answer: download the release, checked against its SHA-256 list. It's used from the next start
+    (ytd_android.pick_ytdlp)."""
+    from ytdown import ytdlp_loader as L
+
+    import ytd_android
+
+    with _lock:
+        if _update["busy"]:
+            return
+        _update["busy"] = True
+        _touch_quiet()
+    target = os.path.join(_files_dir, ytd_android.UPDATED + ".new")
+    log("info", f"Downloading yt-dlp {latest}…")
+
+    def work():
+        last = [0.0]
+
+        def progress(f):
+            if f - last[0] >= 0.25:
+                last[0] = f
+                log("info", f"Downloading yt-dlp… {f * 100:.0f}%")
+        try:
+            L.download(target, progress)
+        except Exception as ex:
+            log("error", "yt-dlp update failed", str(ex))
+            return
+        finally:
+            with _lock:
+                _update["busy"] = False
+                _touch_quiet()
+        log("ok", f"yt-dlp {latest} is ready", "it's used after a restart")
+        stops = (" The video being downloaded now stops: Download all continues it after the restart."
+                 if _downloading() else "")
+        _update_ask("Restart to finish", f"yt-dlp {latest} is downloaded. Restart the app now to use it? The queue "
+                    f"is kept.{stops}", "Later", "Restart now", "restart")
+    threading.Thread(target=work, name="ytdlp-download", daemon=True).start()
+
+
+def before_restart(wait=10.0):
+    """Restart now: a running download stops as Cancel stops it (kept, continued later) and the queue is saved.
+    Waits up to `wait` seconds for it to stop."""
+    if _downloading():
+        cancel()
+        end = time.monotonic() + wait
+        while _running and time.monotonic() < end:
+            time.sleep(0.1)
+    with _lock:
+        if _store is not None:
+            _store.save(_items)
 
 
 # ---- queue actions -----------------------------------------------------------------------------------------------

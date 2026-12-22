@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -143,6 +144,9 @@ class MainActivity : ComponentActivity(), Actions {
             version = s.version
             screen.value = s
             XBird.on = s.xBird
+            MenuState.busy = s.busy
+            MenuState.updating = s.updating
+            s.updateAsk?.let { showUpdateQuestion(it) }
             sheetUid?.let { uid -> call("sheet", uid) { showSheet(uid, it) } }  // (its status may have changed)
             answered.retainAll { it == s.ask }  // (the same link shared again later is asked again)
             // a playlist read and waiting: Choose videos opens (one at a time, the oldest first)
@@ -450,7 +454,7 @@ class MainActivity : ComponentActivity(), Actions {
             Log.i("ytdown", "$question -> ${if (text.isEmpty()) "no question" else "asks"}")
             if (text.isEmpty()) action()
             else org.json.JSONArray(text).let {
-                this.question.value = Question(it.getString(0), it.getString(1), it.getString(2), it.getString(3), action)
+                this.question.value = Question(it.getString(0), it.getString(1), it.getString(2), it.getString(3), action = action)
             }
         }
     override fun clearLog() = call("clear_log")
@@ -488,6 +492,32 @@ class MainActivity : ComponentActivity(), Actions {
     private val signinNote = mutableStateOf("")
 
     override fun setXBird(on: Boolean) { XBird.on = on; call("set_x_bird", on) }  // (the tick turns at once)
+
+    // ---- Menu > Update yt-dlp (phone.py's update_ytdlp: its questions come with the state) ----
+    override fun updateYtdlp() = call("update_ytdlp")
+
+    private fun showUpdateQuestion(a: org.json.JSONArray) {
+        val n = a.getInt(0)
+        if (n <= MenuState.asked) return
+        MenuState.asked = n
+        val action = a.getString(5)
+        question.value = Question(a.getString(1), a.getString(2), a.getString(3), a.getString(4), "primary") {
+            when {
+                action.startsWith("download:") -> call("ytdlp_download", action.removePrefix("download:"))
+                action == "restart" -> restartApp()
+            }
+        }
+    }
+
+    /** Restart now: the running download stops as Cancel stops it, the queue is saved, and the app starts again in a
+     *  new process (Python can't swap a yt-dlp it has imported; ytd_android.pick_ytdlp takes the new one). */
+    private fun restartApp() = call("before_restart") {
+        runOnUiThread {
+            stopService(Intent(this, DownloadService::class.java))
+            startActivity(Intent.makeRestartActivityTask(ComponentName(this, MainActivity::class.java)))
+            Runtime.getRuntime().exit(0)
+        }
+    }
 
     override fun openSignins() = call("signins_state") { j -> runOnUiThread { signins.value = SigninsData(JSONObject(j.toString())) } }
 
