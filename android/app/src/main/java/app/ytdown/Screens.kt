@@ -155,6 +155,7 @@ fun Btn(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, kind: 
         "danger" -> if (enabled) C.ErrorBg to C.Error else Color.Transparent to C.Faint
         "red" -> C.Field to (if (enabled) C.Error else C.Faint)  // (the design's .btn.red: Remove)
         "ghost" -> Color.Transparent to (if (enabled) C.Muted else C.Faint)
+        "ghost-red" -> Color.Transparent to (if (enabled) C.Error else C.Faint)  // (the cutter's Remove cut)
         else -> C.Field to (if (enabled) C.Text else C.Faint)
     }
     Row(modifier.height(height).clip(RoundedCornerShape(10.dp)).background(bg)

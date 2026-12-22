@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.dp
 
 /** The desktop app's icons (docs/android_design: each drawn on a 100 x 100 grid), drawn with the same shapes. */
 enum class Ico { Download, Retry, Play, Folder, More, Back, ChevDown, ChevUp, ChevRight, Warn, Film, Note, Check,
-    Trash, Close, Subtitles, List, Link, Search }
+    Trash, Close, Subtitles, List, Link, Search, Pause, ToStart, ToEnd, Prev, Next, Loop, MarkIn, MarkOut, Scissors }
 
 @Composable
 fun Icon(icon: Ico, color: Color, size: Dp = 20.dp, modifier: Modifier = Modifier) {
@@ -96,6 +96,40 @@ private fun DrawScope.draw(icon: Ico, c: Color, k: Float) {
         Ico.Close -> {
             line(22f, 22f, 78f, 78f, 9f)
             line(78f, 22f, 22f, 78f, 9f)
+        }
+        Ico.Pause -> {
+            drawRect(c, p(24f, 16f), Size(18f * k, 68f * k))
+            drawRect(c, p(58f, 16f), Size(18f * k, 68f * k))
+        }
+        Ico.ToStart -> {
+            line(22f, 18f, 22f, 82f, 10f, round = false)
+            fillPoly(80f, 18f, 80f, 82f, 32f, 50f)
+        }
+        Ico.ToEnd -> {
+            line(78f, 18f, 78f, 82f, 10f, round = false)
+            fillPoly(20f, 18f, 20f, 82f, 68f, 50f)
+        }
+        Ico.Prev -> strokePoly(11f, 62f, 20f, 32f, 50f, 62f, 80f)
+        Ico.Next -> strokePoly(11f, 38f, 20f, 68f, 50f, 38f, 80f)
+        Ico.Loop -> {
+            strokePoly(8f, 20f, 58f, 20f, 34f, 74f, 34f)
+            strokePoly(8f, 62f, 20f, 76f, 34f, 62f, 48f)
+            strokePoly(8f, 80f, 42f, 80f, 66f, 26f, 66f)
+            strokePoly(8f, 38f, 52f, 24f, 66f, 38f, 80f)
+        }
+        Ico.MarkIn -> {  // [▶
+            strokePoly(8f, 30f, 14f, 12f, 14f, 12f, 86f, 30f, 86f)
+            fillPoly(44f, 26f, 44f, 74f, 84f, 50f)
+        }
+        Ico.MarkOut -> {  // ◀]
+            strokePoly(8f, 70f, 14f, 88f, 14f, 88f, 86f, 70f, 86f)
+            fillPoly(56f, 26f, 56f, 74f, 16f, 50f)
+        }
+        Ico.Scissors -> {
+            drawCircle(c, 13f * k, p(26f, 74f), style = Stroke(8f * k))
+            drawCircle(c, 13f * k, p(74f, 74f), style = Stroke(8f * k))
+            line(35f, 64f, 72f, 12f, 8f)
+            line(65f, 64f, 28f, 12f, 8f)
         }
         Ico.Search -> {
             drawCircle(c, 30f * k, p(42f, 42f), style = Stroke(9f * k))

@@ -62,7 +62,10 @@ class MainActivity : ComponentActivity(), Actions {
                 Box(Modifier.fillMaxSize().background(C.Bg).safeDrawingPadding()) {
                     val d = defaults.value
                     val pl = picker.value
-                    if (pl != null) {
+                    val cs = cut.value
+                    if (cs != null) {
+                        CutScreen(cs, cutActs)
+                    } else if (pl != null) {
                         PickerScreen(pl, { closePicker(pl.id, it) }, { closePicker(pl.id, null) }) { urls ->
                             getSystemService(ClipboardManager::class.java)
                                 .setPrimaryClip(ClipData.newPlainText("Links", urls.joinToString("\n")))
@@ -73,7 +76,7 @@ class MainActivity : ComponentActivity(), Actions {
                     } else {
                         MainScreen(screen.value, starting.value, this@MainActivity)
                     }
-                    sheet.value?.let { VideoSheet(it, sheetPage.value, subs.value, chap.value, copied.value, sheetActs) }
+                    if (cs == null) sheet.value?.let { VideoSheet(it, sheetPage.value, subs.value, chap.value, copied.value, sheetActs) }
                     press.value?.let { p -> PressSheet(p, { press.value = null }) { key -> pressed(p, key) } }
                     question.value?.let { QuestionDialog(it) { question.value = null } }
                     // "This video is part of a playlist" (asked once per link; the answer goes to Python)
@@ -148,6 +151,10 @@ class MainActivity : ComponentActivity(), Actions {
                     }
                 }
             }
+        }
+        if (cut.value != null) {  // (loading the video and its sound: the cutter's state changes on its own)
+            val ct = withContext(Dispatchers.IO) { p.callAttr("cut_state").toString() }
+            if (cut.value != null) showCut(ct)
         }
     }
 
@@ -301,12 +308,103 @@ class MainActivity : ComponentActivity(), Actions {
             closeSheet()
             this@MainActivity.remove(uid)
         }
+        override fun openCut() {
+            val uid = sheetUid ?: return
+            call("cut_open", uid) { j -> showCut(j?.toString() ?: "") }
+        }
+    }
+
+    // ---- the cutter: full screen over the sheet, which is back when it closes ----
+    private val cut = mutableStateOf<CutState?>(null)
+    @Volatile private var cutText = ""
+    // filmstrip pictures: two at a time, the newest asked first (the view moved on from the older ones)
+    private val tileWorker = java.util.concurrent.ThreadPoolExecutor(2, 2, 30, java.util.concurrent.TimeUnit.SECONDS,
+        object : java.util.concurrent.LinkedBlockingDeque<Runnable>() {
+            override fun offer(e: Runnable) = offerFirst(e)
+        })
+
+    // YouTube's storyboard sheets, decoded (~1.5 MB each as pictures): the few last used
+    private val sheets = android.util.LruCache<String, android.graphics.Bitmap>(4)
+
+    /** phone.cut_tile's answer as a picture: a keyframe file, or one tile cut from a storyboard sheet (the crop is
+     *  media.Storyboard.frame's: the last sheet is only as big as its pictures need). */
+    private fun tileBitmap(j: JSONObject): android.graphics.Bitmap? {
+        val path = j.getString("path")
+        if (!j.has("cols")) return android.graphics.BitmapFactory.decodeFile(path)
+        val sheet = synchronized(sheets) {
+            sheets.get(path) ?: android.graphics.BitmapFactory.decodeFile(path)?.also { sheets.put(path, it) }
+        } ?: return null
+        val cols = j.getInt("cols")
+        val rows = j.getInt("rows")
+        val k = j.getInt("k")
+        val (w, h) = if (j.getBoolean("last")) j.getInt("tw") to j.getInt("th") else sheet.width / cols to sheet.height / rows
+        val x = (k % cols) * w
+        val y = (k / cols) * h
+        if (w <= 0 || h <= 0 || x + w > sheet.width || y + h > sheet.height) return null
+        return android.graphics.Bitmap.createBitmap(sheet, x, y, w, h)
+    }
+
+    private fun showCut(text: String) {
+        if (text == cutText) return
+        cutText = text
+        runOnUiThread { cut.value = if (text.isEmpty()) null else CutState(JSONObject(text)) }
+    }
+
+    private fun closeCut() {
+        cutText = ""
+        cut.value = null
+        synchronized(sheets) { sheets.evictAll() }
+        call("cut_close")
+    }
+
+    private val cutActs = object : CutActions {
+        override fun peaks(t0: Double, t1: Double, columns: Int, done: (FloatArray) -> Unit) {
+            val uid = cut.value?.uid ?: return
+            call("cut_peaks", uid, t0, t1, columns) { j ->
+                val a = org.json.JSONArray(j?.toString() ?: "[]")
+                val out = FloatArray(a.length()) { a.getDouble(it).toFloat() }
+                runOnUiThread { done(out) }
+            }
+        }
+        override fun tile(t: Double, w: Int, h: Int, done: (android.graphics.Bitmap?) -> Unit) {
+            val uid = cut.value?.uid ?: return
+            tileWorker.execute {
+                val p = phone ?: return@execute
+                if (cut.value?.uid != uid) return@execute  // (closed meanwhile)
+                val text = try { p.callAttr("cut_tile", uid, t, w, h).toString() } catch (e: Throwable) { "" }
+                val bmp = if (text.isEmpty()) null else try { tileBitmap(JSONObject(text)) } catch (e: Throwable) { null }
+                runOnUiThread { done(bmp) }
+            }
+        }
+        override fun findSound(done: (Pair<Double, Double>?) -> Unit) {
+            val uid = cut.value?.uid ?: return
+            call("cut_find_sound", uid) { j ->
+                val text = j?.toString() ?: ""
+                val found = if (text.isEmpty()) null else org.json.JSONArray(text).let { it.getDouble(0) to it.getDouble(1) }
+                runOnUiThread { done(found) }
+            }
+        }
+        override fun typed(which: String, text: String, start: Double, end: Double, dur: Double, done: (JSONObject) -> Unit) {
+            call("cut_typed", which, text, start, end, dur) { j -> runOnUiThread { done(JSONObject(j.toString())) } }
+        }
+        override fun save(start: Double, end: Double, exact: Boolean) {
+            val uid = cut.value?.uid ?: return
+            call("cut_save", uid, start, end, exact)
+            closeCut()
+        }
+        override fun removeCut() {
+            val uid = cut.value?.uid ?: return
+            call("cut_save", uid, -1.0, 0.0, true)
+            closeCut()
+        }
+        override fun close() = closeCut()
     }
 
     private fun call(vararg args: Any, then: (PyObject?) -> Unit = {}) {
         worker.execute {
             val p = phone ?: return@execute
-            if (args[0] != "sheet") Log.i("ytdown", "call ${args[0]}")  // (the open sheet reloads with every change)
+            // (the open sheet reloads with every change; the cutter asks for its waveform whenever the view moves)
+            if (args[0] != "sheet" && args[0] != "cut_peaks") Log.i("ytdown", "call ${args[0]}")
             try {
                 then(p.callAttr(args[0] as String, *args.drop(1).toTypedArray()))
             } catch (e: Throwable) {

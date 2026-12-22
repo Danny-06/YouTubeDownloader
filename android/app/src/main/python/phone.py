@@ -11,6 +11,7 @@ import os
 import re
 import threading
 import time
+import urllib.request
 from collections import deque
 
 from ytdown import engine as E
@@ -709,8 +710,250 @@ def sheet(uid):
             "controls": controls, "line": format_line(it),
             "subtitles": {"label": subs[0], "on": subs[1], "enabled": subs[2]} if subs else None,
             "chapters": {"label": chap[0], "on": chap[1], "enabled": chap[2]} if chap else None,
+            # (the desktop card's Cut button: the cut's length when there is one)
+            "cut": {"label": E.fmt_time(it.cut.length) if it.cut else "Off", "on": it.cut is not None,
+                    "enabled": editable} if it.info is not None else None,
             "error": it.error or "", "detail": it.detail or "",
         })
+
+
+# ---- the cutter (the desktop's CutDialog without its window: picture and sound play in Android's own player) ---
+MIN_CUT = 0.5  # (cutter.py) shortest result allowed
+_cut = None  # the open Cut screen: {"uid", "src", "audio", "error", "note", "wave", "closed", "lock"}
+
+
+def _cut_bump(sess):
+    sess["v"] = sess.get("v", 0) + 1
+
+
+def cut_open(uid):
+    """Cut the start and end: the video's preview streams are read in the background (cut_state says when)."""
+    global _cut
+    with _lock:
+        it = _find(uid)
+        if it is None or it.info is None:
+            return ""
+    cut_close()
+    sess = {"uid": uid, "src": None, "audio": None, "error": "", "note": "Loading video…", "wave": 0,
+            "closed": False, "lock": threading.Lock(), "dur": float(it.info.duration or 0), "v": 0}
+    _cut = sess
+    threading.Thread(target=_cut_load, args=(sess, it), daemon=True, name="cut-source").start()
+    return cut_state()
+
+
+def _cut_load(sess, it):
+    from ytdown import media as M
+    url = it.info.url
+    try:
+        # (cancelled when the screen closes: a preview copy being made stops, and its file goes)
+        src = M.fetch_source(url, lambda: sess["closed"], getattr(it.settings, "audio_lang", None))
+    except Exception as ex:
+        if sess["dur"] <= 0:  # the read that just ran may have found the length
+            raw = E.cached_read(url)
+            sess["dur"] = float(raw.get("duration") or 0) if isinstance(raw, dict) else 0.0
+        hint = "\nYou can still type the start and end times." if sess["dur"] > 0 else ""
+        sess["error"], sess["note"] = f"Couldn't load the preview: {E.clean_error(ex)}{hint}", ""
+        _cut_bump(sess)
+        return
+    if sess["closed"]:
+        src.close()
+        return
+    if not it.info.full:  # a playlist video: loading the preview told the rest about it (the desktop's _info_known)
+        raw = E.cached_read(url)
+        if isinstance(raw, dict):
+            with _lock:
+                it.info = E.video_info(raw, url)
+                it.settings.quality = pick_quality(it.settings.quality, it.info.heights)
+                _touch()
+    if src.duration:
+        sess["dur"] = src.duration
+    sess["src"] = src
+    sess["note"] = "Loading sound…"
+
+    def progress(kind, frac):
+        if kind == "download":
+            sess["note"] = f"Loading sound…  {frac * 100:.0f}%"
+        elif kind in ("waveform", "done"):
+            sess["note"] = ""
+            sess["wave"] += 1
+        elif kind == "error":
+            sess["note"] = getattr(sess["audio"], "error", None) or "Couldn't load the sound"
+        _cut_bump(sess)
+    track = M.AudioTrack(src, lambda f, *a: f(*a), progress)
+    sess["audio"] = track
+    if track.error:  # (it failed before this line: say why)
+        sess["note"] = track.error
+    _cut_bump(sess)
+
+
+def _cut_session(uid):
+    sess = _cut
+    return sess if sess is not None and sess["uid"] == uid and not sess["closed"] else None
+
+
+def _play_url(src, url):
+    """What Android's player reads: the desktop's local relay for web streams (bounded ranges: quick seeking), or
+    the file (a preview copy)."""
+    from ytdown import media as M
+    if not url:
+        return ""
+    if not url.startswith("http"):
+        return url
+    return M.RangeProxy.url_for(url, src.headers, src.relink, src) or url
+
+
+def cut_state():
+    """The open Cut screen's state as JSON ("" when none)."""
+    sess = _cut
+    if sess is None:
+        return ""
+    with _lock:
+        it = _find(sess["uid"])
+        if it is None:
+            return ""
+        cut, mode, title = it.cut, it.settings.mode, it.title or it.url
+    src = sess["src"]
+    video = _play_url(src, src.video) if src else ""
+    audio = (video if src.audio == src.video else _play_url(src, src.audio)) if src and src.audio else ""
+    return json.dumps({
+        "uid": sess["uid"], "v": sess["v"], "title": title, "dur": sess["dur"], "fps": src.fps if src else 30.0,
+        "video": video, "audio": audio, "aspect": src.aspect if src else 16 / 9, "ready": src is not None,
+        "error": sess["error"], "note": sess["note"], "wave": sess["wave"],
+        "start": cut.start if cut else 0.0, "end": cut.end if cut else sess["dur"],
+        "exact": cut.exact if cut else True, "has_cut": cut is not None, "audio_only": mode == "Audio only",
+    })
+
+
+def cut_peaks(uid, t0, t1, columns):
+    """The waveform: a peak (0..1, -1 not loaded yet) for each of `columns` columns over t0..t1, as JSON."""
+    sess = _cut_session(uid)
+    audio = sess and sess["audio"]
+    if not audio:
+        return "[]"
+    return json.dumps([-1 if p is None else round(p, 3) for p in audio.column_peaks(t0, t1, int(columns))])
+
+
+def cut_tile(uid, t, w, h):
+    """A filmstrip picture for time t, as JSON ("" when none: not yet or not at all):
+    - YouTube's storyboard: {path, cols, rows, k, last, tw, th}: the sprite sheet's file and which tile of it (Android
+      decodes the sheets: they're WebP, which the app's Pillow can't read; media.Storyboard.frame says how to crop);
+    - other sites: {path}: a keyframe through ffmpeg, as a JPEG of about w x h."""
+    from PIL import Image
+
+    from ytdown import media as M
+    sess = _cut_session(uid)
+    src = sess and sess["src"]
+    if not src:
+        return ""
+    sb = src.storyboard
+    folder = os.path.join(os.path.dirname(_settings_path), "..", "..", "cache", "tiles", sess["uid"])
+    try:
+        os.makedirs(folder, exist_ok=True)
+        if sb is not None:
+            i, k = sb.locate(t)
+            path = os.path.join(folder, f"sheet{i}.img")
+            with sess["lock"]:  # (one sheet download at a time: they're shared by many tiles)
+                if not os.path.isfile(path) and not sess["closed"]:
+                    req = urllib.request.Request(sb.sheets[i][2], headers={"User-Agent": sb.headers.get(
+                        "User-Agent", "Mozilla/5.0")})
+                    with urllib.request.urlopen(req, timeout=15) as r:
+                        data = r.read()
+                    with open(path + ".part", "wb") as f:
+                        f.write(data)
+                    os.replace(path + ".part", path)
+            if not os.path.isfile(path):
+                return ""
+            return json.dumps({"path": path, "cols": sb.cols, "rows": sb.rows, "k": k,
+                               "last": i == len(sb.sheets) - 1, "tw": sb.tile[0], "th": sb.tile[1]})
+        path = os.path.join(folder, f"kf{round(t, 1)}-{w}x{h}.jpg")
+        if not os.path.isfile(path):
+            img = M.grab_frame(src, t, (int(w) * 2, int(h) * 2), keyframe=True)
+            if img is None or sess["closed"]:
+                return ""
+            img = img.convert("RGB").resize((int(w), int(h)), Image.LANCZOS)
+            img.save(path + ".part", "JPEG", quality=80)
+            os.replace(path + ".part", path)
+        return json.dumps({"path": path})
+    except Exception:
+        return ""
+
+
+def cut_find_sound(uid):
+    """Trim silence: [first, last] time with sound, or "" (no sound found / the waveform isn't loaded)."""
+    sess = _cut_session(uid)
+    audio = sess and sess["audio"]
+    found = audio.find_sound() if audio else None
+    return json.dumps(list(found)) if found else ""
+
+
+def cut_typed(which, text, start, end, dur):
+    """A typed Start or End time, with the desktop's rules (cutter._check_typed / _typed): JSON {start, end} or
+    {error}. The other end moves along when needed, so the cut keeps its length."""
+    t = E.parse_time(text)
+    ok = t is not None and (0 <= t <= dur - MIN_CUT + 1e-6 if which == "start" else MIN_CUT - 1e-6 <= t <= dur + 1e-6)
+    if not ok:
+        if t is None:
+            msg = "Type a time like 1:23.5 or 1:02:03"
+        elif which == "start":
+            msg = f"The start must be at least {MIN_CUT:g} s before the end of the video"
+        else:
+            msg = f"The end must be at least {MIN_CUT:g} s into the video and at most {E.fmt_time(dur, True)}"
+        return json.dumps({"error": msg})
+    length = max(MIN_CUT, end - start)
+    if which == "start":
+        start = t
+        if end < start + MIN_CUT:
+            end = min(dur, start + length)
+            start = max(0.0, min(start, end - MIN_CUT))
+    else:
+        end = t
+        if start > end - MIN_CUT:
+            start = max(0.0, end - length)
+            end = min(dur, max(end, start + MIN_CUT))
+    return json.dumps({"start": start, "end": end})
+
+
+def fmt_time(seconds, ms):
+    return E.fmt_time(seconds, bool(ms))
+
+
+def cut_save(uid, start, end, exact):
+    """Save cut (the whole video = no cut) or Remove cut (start < 0). Returns "" or why it didn't change."""
+    with _lock:
+        it = _find(uid)
+        if it is None or it.status not in EDITABLE:
+            if it is not None:
+                _log.append((time.strftime("%H:%M:%S"), "warn", f"Cut not changed: {it.title[:60]}",
+                             "It's downloading already."))
+                _touch()
+            return "It's downloading already."
+        dur = (_cut["dur"] if _cut is not None and _cut["uid"] == uid else 0) or float(it.info.duration or 0)
+        whole = start < 0 or (start <= 0.0005 and end >= dur - 0.0005)
+        cut = None if whole else E.Cut(round(start, 3), round(end, 3), bool(exact))
+        had = it.cut
+        it.cut = cut
+        if cut is None:
+            if had is not None:
+                _log.append((time.strftime("%H:%M:%S"), "info", f"Cut removed: {it.title[:60]}", ""))
+        else:
+            _log.append((time.strftime("%H:%M:%S"), "info", f"Cut set: {it.title[:60]}", cut.describe()))
+        _touch()
+    return ""
+
+
+def cut_close():
+    """The Cut screen closed: its streams, sound file and filmstrip pictures go."""
+    global _cut
+    sess, _cut = _cut, None
+    if sess is None:
+        return
+    sess["closed"] = True
+    for part in (sess["audio"], sess["src"]):
+        if part is not None:
+            part.close()
+    import shutil
+    shutil.rmtree(os.path.join(os.path.dirname(_settings_path), "..", "..", "cache", "tiles", sess["uid"]),
+                  ignore_errors=True)
 
 
 def _edit(uid):

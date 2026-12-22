@@ -76,6 +76,7 @@ class SheetData(j: JSONObject) {
     val controls = j.getJSONArray("controls").let { a -> List(a.length()) { Control(a.getJSONObject(it)) } }
     val subtitles = j.optJSONObject("subtitles")?.let { Toggle(it) }
     val chapters = j.optJSONObject("chapters")?.let { Toggle(it) }
+    val cut = j.optJSONObject("cut")?.let { Toggle(it) }
     val error: String = j.getString("error")
 }
 
@@ -108,6 +109,7 @@ interface SheetActions {
     fun subtitlesDone(embed: Boolean, file: Boolean, format: String, codes: List<String>)
     fun openChapters()
     fun chaptersDone(inside: Boolean, file: String)
+    fun openCut()
     fun back()
     fun download()
     fun copyLink()
@@ -178,11 +180,15 @@ private fun MainPage(d: SheetData, copied: Boolean, act: SheetActions) {
             if (row.size == 1) Spacer(Modifier.weight(0.58f))
         }
     }
-    if (d.subtitles != null || d.chapters != null) {
+    val rows = listOfNotNull(d.subtitles?.let { Triple(Ico.Subtitles, "Subtitles", it) to act::openSubtitles },
+                             d.chapters?.let { Triple(Ico.List, "Chapters", it) to act::openChapters },
+                             d.cut?.let { Triple(Ico.Scissors, "Cut", it) to act::openCut })
+    if (rows.isNotEmpty()) {
         Column(Modifier.padding(top = 12.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.Field)) {
-            d.subtitles?.let { SheetRow(Ico.Subtitles, "Subtitles", it, act::openSubtitles) }
-            if (d.subtitles != null && d.chapters != null) Box(Modifier.fillMaxWidth().height(1.dp).background(C.Border))
-            d.chapters?.let { SheetRow(Ico.List, "Chapters", it, act::openChapters) }
+            rows.forEachIndexed { i, (r, open) ->
+                if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(C.Border))
+                SheetRow(r.first, r.second, r.third, open)
+            }
         }
     }
     Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

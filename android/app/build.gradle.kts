@@ -75,6 +75,9 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
+    // the cutter's preview: picture and sound from the core's local relay (media.RangeProxy)
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-ui:1.5.1")
     ffmpegExtra("io.github.junkfood02.youtubedl-android:library:0.18.1@aar")
 }
 
@@ -82,7 +85,7 @@ dependencies {
 val quickjsVersion = "v0.18.0"
 val quickjsSha256 = "2c005c7171424a598d31c53c8dc4a0ae2e4958eb6fbb37908c885a307c78187c"
 val core = listOf("__init__.py", "engine.py", "spotify.py", "sites.py", "extractors.py", "names.py", "selfrepair.py",
-                  "item.py", "queue_store.py",
+                  "item.py", "queue_store.py", "media.py",
                   "version.py")
 
 val prepareShared by tasks.registering {
