@@ -472,6 +472,7 @@ def state(known=-1):
             "x_bird": E.twitter_name, "dark": _dark,
             # Update yt-dlp: whether it's checking or downloading, and its latest question (asked once per number)
             "updating": _update["busy"], "update_ask": _update["ask"] or "",
+            "update_progress": _update["progress"] or [],
         })
 
 
@@ -634,7 +635,15 @@ def set_dark(on):
 # ---- Menu > Update yt-dlp (the desktop's Help > Update yt-dlp, same words) ----------------------------------------
 # The check and the download run on their own threads; their questions reach the screen in state() as
 # [number, title, text, keep, go, action]: action "" (only OK), "download:<version>" or "restart".
-_update = {"busy": False, "ask": None, "n": 0}
+# progress: [what, fraction 0..1, "12.3 MB of 66.0 MB"] while an update downloads (the main screen's bar), else None
+_update = {"busy": False, "ask": None, "n": 0, "progress": None}
+
+
+def _update_progress(what=None, frac=0.0, detail=""):
+    """The update download's row on the main screen (what=None: gone). Only the screen redraws (no queue save)."""
+    with _lock:
+        _update["progress"] = [what, max(0.0, min(1.0, float(frac))), detail] if what else None
+        _touch_quiet()
 
 
 def _update_ask(title, text, keep, go, action=""):
@@ -697,12 +706,17 @@ def ytdlp_download(latest):
     log("info", f"Downloading yt-dlp {latest}…")
 
     def work():
-        last = [0.0]
+        last, shown = [0.0], [0.0]
 
         def progress(f):
+            now = time.time()
+            if now - shown[0] >= 0.25 or f >= 1:  # (the bar: four steps a second at most)
+                shown[0] = now
+                _update_progress(f"Downloading yt-dlp {latest}", f)
             if f - last[0] >= 0.25:
                 last[0] = f
                 log("info", f"Downloading yt-dlp… {f * 100:.0f}%")
+        _update_progress(f"Downloading yt-dlp {latest}", 0.0)
         try:
             L.download(target, progress)
         except Exception as ex:
@@ -711,6 +725,7 @@ def ytdlp_download(latest):
         finally:
             with _lock:
                 _update["busy"] = False
+                _update["progress"] = None
                 _touch_quiet()
         log("ok", f"yt-dlp {latest} is ready", "it's used after a restart")
         stops = (" The video being downloaded now stops: Download all continues it after the restart."
@@ -796,9 +811,9 @@ def check_app_update(current, quiet=False):
             version, apk = found
             _app_update["apk"] = apk
             log("info", f"YouTube Downloader {version} is available", f"installed: {current}")
-            mb = (apk.get("size") or 0) / 1e6
+            size = f" ({E.fmt_bytes(apk['size'])})" if apk.get("size") else ""  # (as the download's bar counts it)
             _update_ask("Update the app?", f"Version {version} is available (you have {current}). It's downloaded from "
-                        f"the app's releases on GitHub ({mb:.0f} MB) and Android asks you to confirm the update. The "
+                        f"the app's releases on GitHub{size} and Android asks you to confirm the update. The "
                         "queue, settings and sign-ins are kept.", "Not now", "Update", f"app:{version}")
         elif not quiet:
             log("ok", "The app is up to date", current)
@@ -826,10 +841,12 @@ def download_app_update(version):
 
     def work():
         tmp = target + ".part"
+        what = f"Downloading app update {version}"
         try:
             req = urllib.request.Request(apk["browser_download_url"], headers={"User-Agent": "YouTubeDownloader-app"})
-            h, got, last = hashlib.sha256(), 0, 0.0
+            h, got, last, shown = hashlib.sha256(), 0, 0.0, 0.0
             total = int(apk.get("size") or 0)
+            _update_progress(what, 0.0, f"0 B of {E.fmt_bytes(total)}" if total else "")
             with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
                 while True:
                     chunk = r.read(256 * 1024)
@@ -838,6 +855,11 @@ def download_app_update(version):
                     f.write(chunk)
                     h.update(chunk)
                     got += len(chunk)
+                    now = time.time()
+                    if now - shown >= 0.25:  # (the bar: four steps a second at most)
+                        shown = now
+                        _update_progress(what, got / total if total else 0.0,
+                                         f"{E.fmt_bytes(got)} of {E.fmt_bytes(total)}" if total else E.fmt_bytes(got))
                     if total and got / total - last >= 0.25:
                         last = got / total
                         log("info", f"Downloading YouTube Downloader… {last * 100:.0f}%")
@@ -857,6 +879,7 @@ def download_app_update(version):
         finally:
             with _lock:
                 _update["busy"] = False
+                _update["progress"] = None
                 _touch_quiet()
         log("ok", f"YouTube Downloader {version} is downloaded", "Android asks to confirm the update")
         stops = (" The video being downloaded now stops: Download all continues it after the update."

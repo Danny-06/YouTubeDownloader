@@ -130,6 +130,8 @@ class Screen(j: JSONObject) {
     val dark = j.optBoolean("dark", true)  // Menu > Dark mode
     val updating = j.optBoolean("updating")  // Update yt-dlp is checking or downloading
     val updateAsk = j.optJSONArray("update_ask")  // [number, title, text, keep, go, action], or null
+    // an app or yt-dlp update downloading: [what, fraction 0..1, "12.3 MB of 66.0 MB"], else empty
+    val updateProgress = j.optJSONArray("update_progress")?.takeIf { it.length() == 3 }
 }
 
 /** Menu > Twitter bird and name for X posts, as the last state said (the badges read it). */
@@ -363,6 +365,22 @@ fun MainScreen(screen: Screen?, starting: String?, act: Actions) {
                 androidx.compose.material3.LinearProgressIndicator(
                     Modifier.padding(start = 12.dp).weight(1f).height(4.dp).clip(RoundedCornerShape(2.dp)),
                     color = C.Accent, trackColor = C.Field)
+            }
+        }
+        screen.updateProgress?.let { p ->  // (an update downloading: Menu > Check for app updates / Update yt-dlp)
+            val frac = p.getDouble(1).toFloat()
+            // (its own box, like a card: user 2026-12-22)
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .background(C.Surface).border(1.dp, C.Border, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${p.getString(0)}…", color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text("${(frac * 100).toInt()}%", color = C.Muted, fontSize = 13.sp,
+                         modifier = Modifier.padding(start = 8.dp))
+                }
+                Box(Modifier.padding(top = 10.dp, bottom = 8.dp)) { Bar(frac, C.Accent) }
+                if (p.getString(2).isNotEmpty()) Text(p.getString(2), color = C.Muted, fontSize = 12.sp)
             }
         }
         Box(Modifier.weight(1f)) {
