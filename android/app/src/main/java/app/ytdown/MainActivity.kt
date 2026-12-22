@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -56,18 +57,25 @@ class MainActivity : ComponentActivity(), Actions {
     @Volatile private var version = -1
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        // Menu > Dark mode: kept here too, so the first frame has the right colours before Python has started
+        C.dark = getSharedPreferences("ui", MODE_PRIVATE).getBoolean("dark", true)
+        barsFor(C.dark)
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(background = C.Bg, surface = C.Surface, primary = C.Accent)) {
+            val scheme = if (C.dark) darkColorScheme(background = C.Bg, surface = C.Surface, primary = C.Accent)
+                         else lightColorScheme(background = C.Bg, surface = C.Surface, primary = C.Accent)
+            MaterialTheme(colorScheme = scheme) {
                 Box(Modifier.fillMaxSize().background(C.Bg).safeDrawingPadding()) {
                     val d = defaults.value
                     val pl = picker.value
                     val cs = cut.value
                     val sp = signinPage.value
                     val si = signins.value
+                    val gd = guide.value
                     if (cs != null) {
                         CutScreen(cs, cutActs)
+                    } else if (gd != null) {
+                        GuideScreen(gd) { guide.value = null }
                     } else if (sp != null) {
                         SigninPage(sp) { cookies -> signinClosed(sp, cookies) }
                     } else if (si != null) {
@@ -147,6 +155,10 @@ class MainActivity : ComponentActivity(), Actions {
             MenuState.busy = s.busy
             MenuState.updating = s.updating
             s.updateAsk?.let { showUpdateQuestion(it) }
+            if (!darkSynced) {  // (settings.json is what counts; the copy here only paints the first frame)
+                darkSynced = true
+                if (s.dark != C.dark) showDark(s.dark)
+            }
             sheetUid?.let { uid -> call("sheet", uid) { showSheet(uid, it) } }  // (its status may have changed)
             answered.retainAll { it == s.ask }  // (the same link shared again later is asked again)
             // a playlist read and waiting: Choose videos opens (one at a time, the oldest first)
@@ -492,6 +504,36 @@ class MainActivity : ComponentActivity(), Actions {
     private val signinNote = mutableStateOf("")
 
     override fun setXBird(on: Boolean) { XBird.on = on; call("set_x_bird", on) }  // (the tick turns at once)
+
+    // ---- Menu > Dark mode, How to use, About ----
+    private var darkSynced = false
+    private val guide = mutableStateOf<org.json.JSONArray?>(null)
+
+    override fun setDark(on: Boolean) { showDark(on); call("set_dark", on) }
+
+    /** The colours, the status and navigation bar icons (dark on light), and the copy for the next start. */
+    private fun showDark(on: Boolean) {
+        C.dark = on
+        barsFor(on)
+        getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("dark", on).apply()
+    }
+
+    private fun barsFor(dark: Boolean) {
+        val clear = android.graphics.Color.TRANSPARENT
+        if (dark) enableEdgeToEdge(androidx.activity.SystemBarStyle.dark(clear), androidx.activity.SystemBarStyle.dark(clear))
+        else enableEdgeToEdge(androidx.activity.SystemBarStyle.light(clear, clear),
+                              androidx.activity.SystemBarStyle.light(clear, clear))
+    }
+
+    override fun openGuide() = call("guide") { j -> runOnUiThread { guide.value = org.json.JSONArray(j.toString()) } }
+
+    override fun openAbout() {
+        val version = packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+        call("about", version) { j ->
+            val a = org.json.JSONArray(j.toString())
+            runOnUiThread { question.value = Question(a.getString(0), a.getString(1), "", "Close") {} }
+        }
+    }
 
     // ---- Menu > Update yt-dlp (phone.py's update_ytdlp: its questions come with the state) ----
     override fun updateYtdlp() = call("update_ytdlp")

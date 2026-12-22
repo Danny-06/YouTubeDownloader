@@ -31,6 +31,7 @@ _version = 0
 _store = None
 _settings_path = None
 _files_dir = None
+_dark = True
 _site_defaults = {}
 _defaults_site = "youtube"
 _to_load = deque()
@@ -64,7 +65,7 @@ def start(data_dir):
 
 
 def _load_settings():
-    global _defaults_site
+    global _defaults_site, _dark
     try:
         with open(_settings_path, encoding="utf-8") as f:
             s = json.load(f)
@@ -91,12 +92,13 @@ def _load_settings():
     # Menu > Twitter bird and name for X posts (the desktop's View option): Twitter's bird on X cards, and "Twitter"
     # in the texts, instead of X
     E.twitter_name = s.get("x_bird") is True
+    _dark = s.get("dark") is not False  # Menu > Dark mode (the desktop's View > Dark mode; on at first)
 
 
 def _save_settings():
     data = {"site_defaults": {k: {f: v for f, v in st.__dict__.items() if f != "audio_lang"}
                               for k, st in _site_defaults.items()},
-            "defaults_site": _defaults_site, "x_bird": E.twitter_name}
+            "defaults_site": _defaults_site, "x_bird": E.twitter_name, "dark": _dark}
     tmp = _settings_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(Q.dumps(data))
@@ -466,7 +468,7 @@ def state(known=-1):
             # playlists: how many are being read, the first video link to ask about, the first list to choose from
             "reading": _reading, "ask": _asks[0] if _asks else "",
             "picker": min(_lists, key=int) if _lists else "",
-            "x_bird": E.twitter_name,
+            "x_bird": E.twitter_name, "dark": _dark,
             # Update yt-dlp: whether it's checking or downloading, and its latest question (asked once per number)
             "updating": _update["busy"], "update_ask": _update["ask"] or "",
         })
@@ -478,6 +480,154 @@ def set_x_bird(on):
         E.twitter_name = bool(on)
         _save_settings()
         _touch()  # (the cards' badges and texts)
+
+
+# ---- Menu > How to use and About (the desktop's Help > How to use and About, with the phone's words) --------------
+# {X}: X's name as the app shows it (Twitter with Menu > Twitter bird and name for X posts)
+GUIDE = [
+    ("Getting started", [
+        "Paste a link in the box at the top and press Add. A video, a playlist, a channel, or several links at once "
+        "all work. Paste adds whatever is on the clipboard.",
+        "Or share a video from another app: pick YouTube Downloader in its Share list.",
+        "Each video gets a card in the queue. Tap a card to change what you like, then press Download all.",
+        "The small tile at the top left of a card's picture shows where the video is from: YouTube, {X}, Instagram, "
+        "TikTok, SoundCloud, Spotify and the other sites below. Menu > Twitter bird and name for X posts shows the "
+        "blue bird, and says Twitter in the app, instead of the X.",
+    ]),
+    ("Other sites", [
+        "Links from TikTok, Facebook, SoundCloud, Twitch (videos and clips), Dailymotion, Niconico, Iwara, Pornhub, "
+        "XVideos, XNXX, xHamster, RedTube, YouPorn, SpankBang, Eporner, TNAFlix, Txxx, Rule34Video and PeekVids work "
+        "like YouTube's, and so do most other video sites (whatever yt-dlp knows).",
+        "A channel, a user's page, a SoundCloud set or a Twitch videos page opens Choose videos, as a YouTube "
+        "playlist does.",
+        "SoundCloud has only sound: its cards are always Audio only.",
+        "TikTok, Facebook, SoundCloud, Spotify and Other sites have their own defaults (the site at the top of "
+        "Defaults). Sites that have neither chapters nor subtitles show neither row.",
+    ]),
+    ("Spotify", [
+        "Paste or share a Spotify track, album, playlist or artist link (open.spotify.com/…, or a spotify: link). An "
+        "album, a playlist or an artist (their popular tracks) opens Choose videos.",
+        "Spotify's own sound is copy-protected, so the app finds the same recording on YouTube: an upload with the "
+        "track's title and artist, about as long, and not a cover, live, remix, sped-up or instrumental version "
+        "unless the track is one. Its card says what Spotify calls it.",
+        "The file's tags (title, artist, album, track number, year) and cover come from Spotify; the YouTube upload it "
+        "was taken from, and the Spotify link, are in its comment. Long press > Open in browser shows the track.",
+        "Spotify's defaults start as Audio only. Video + audio takes the YouTube video of the song.",
+    ]),
+    ("{X} and Instagram", [
+        "Paste or share the link of a post (x.com/…/status/…, twitter.com, instagram.com/p/… or /reel/…). A post "
+        "with several videos gets a card for each. Photos aren't downloaded, only videos.",
+        "Posts have no title, so the name is the account's name and the first words of the text.",
+        "Their cards have no Chapters or Subtitles rows: these sites have neither. Cut, the formats, audio only and "
+        "the thumbnail work as for YouTube.",
+        "{X} GIFs are short videos without sound: their cards are always Video only.",
+    ]),
+    ("Sign-ins", [
+        "Instagram shows most posts, and {X}, TikTok, Facebook, Twitch and Niconico some (age-restricted, private, "
+        "subscribers only), only to people who are signed in. Menu > Sign-ins opens each site's own sign-in page "
+        "inside the app; tap Done when you're signed in. A sign-in is used for that site only, never for YouTube.",
+        "Signing in with Google or Apple doesn't work inside the app (they refuse pages inside apps): use the site's "
+        "own password, or a cookies.txt file exported from a browser (Choose… on the same screen).",
+        "Many downloads from one account in a short time can get the account limited: a second account is safer for "
+        "long lists.",
+    ]),
+    ("Each video's settings", [
+        "Tap a card to open its settings. File name: type the name. A file with the same name already in the folder "
+        "is never overwritten: the new one gets a number.",
+        "Mode: Video + audio, Video only (no sound), Audio only, or Chapters only: nothing is downloaded, only the "
+        "video's chapter list is saved, in the format chosen: a YouTube-style list (0:00 Intro), a CUE sheet, "
+        "Matroska XML or OGM for MKVToolNix, FFmpeg metadata, WebVTT or JSON.",
+        "Chapters: the video's chapters in the file, so players can jump between them, and/or a chapters file next "
+        "to it with the same name, in any of the formats above. With a cut, only the chapters in it are kept, timed "
+        "from the cut's start.",
+        "Subtitles: tick the languages you want, in the video as tracks the player can switch on (MP4, MKV, WebM), "
+        "and/or as files next to it (name.es.srt), in SRT, WebVTT or ASS. Audio gets files only. Only subtitles the "
+        "creator uploaded are offered: YouTube's automatic ones are never downloaded. With a cut, the subtitles are "
+        "cut too.",
+        "Quality: only the resolutions the video really has, named like the sites do: an upright reel or short of "
+        "720x1280 is 720p. Format: MP4 · H.264 plays everywhere; MKV and WebM keep the highest quality. For audio: "
+        "MP3, M4A, Opus, WAV or FLAC.",
+        "Cover (audio only): the video thumbnail as cover art, so players show a picture. 16:9 cuts off black bars, "
+        "Square also crops to the middle, and Original keeps the site's picture as it is.",
+        "Thumbnail: long press a card > Choose custom thumbnail… to use your own picture instead of the site's. "
+        "It's put in the file, for video as well as audio; WebM and WAV can't hold one.",
+        "Audio language: for videos with dubbed tracks, the language to keep.",
+        "Defaults (at the top) are used for new videos. YouTube, {X}, Instagram, TikTok, Facebook, SoundCloud and "
+        "Spotify each have their own, and Other sites have one set together: choose at its top. Apply to … videos in "
+        "queue copies them onto those cards.",
+    ]),
+    ("Playlists", [
+        "A playlist opens Choose videos, where you tick the videos you want. Filter by title, or show only available "
+        "or only unavailable videos.",
+        "Private, deleted and members-only videos can't be downloaded.",
+    ]),
+    ("Cutting the start and end", [
+        "Tap a card > Cut. Drag the two handles on the timeline, or type exact times (1:02:15.250).",
+        "Play plays from the playhead and stops at the end marker; Play under Start or End plays from there. The loop "
+        "button repeats: after the end marker, it plays again from the start marker. Mark puts the start or end at "
+        "the playhead; the arrows step one frame.",
+        "Whole video, Around start and Around end zoom the timeline; drag below the track to scroll it, and tap the "
+        "strip at the top to jump there. Trim silence finds where the sound begins and ends.",
+        "Exact starts on the exact frame but re-encodes the video (slow for long videos). Fast doesn't re-encode, so "
+        "it's quick, but the video starts at the keyframe before your start.",
+    ]),
+    ("Downloading", [
+        "Download all runs the queue one video at a time, also with the screen off or the app closed: a notification "
+        "shows the progress and has Cancel. Cancel stops; Retry continues where it stopped.",
+        "The download button on a card (or long press > Download now) downloads just that video. While other videos "
+        "are downloading it goes next.",
+        "The icons on a card's picture show what's saved: film and note (video with sound), film (no sound), a note "
+        "(audio only), or a list (chapters only).",
+        "Videos go to Download/YouTubeDownloader and audio to Music/YouTubeDownloader. Finished cards have Open and "
+        "the folder button.",
+        "Long press a card for Copy link, Copy title, Copy channel and Open in browser.",
+        "Closing the app keeps the videos still to download, with their names, settings and cuts.",
+        "Pull up the bar at the bottom for Activity: what the app did, with Copy and Clear.",
+    ]),
+    ("When downloads stop working", [
+        "YouTube changes often, and yt-dlp (the part that talks to the sites) is updated to keep up. Use Menu > Update "
+        "yt-dlp.",
+        "\"Sign in to confirm you're not a bot\" means YouTube is limiting this network for a while, usually after "
+        "many requests. That site's videos wait by themselves then (the other sites' go on); wait a while before "
+        "going on. Videos that couldn't be read because of it, or while the internet was down, say Not loaded: use "
+        "Retry on the card, or Menu > Retry failed.",
+        "When YouTube holds back a video's formats, the app reads it again and solves YouTube's JavaScript checks with "
+        "the QuickJS built into it.",
+    ]),
+]
+
+
+def guide():
+    """How to use: JSON [[heading, [paragraph, ...]], ...]."""
+    x = E.site_name("x")
+    return json.dumps([[h.replace("{X}", x), [p.replace("{X}", x) for p in ps]] for h, ps in GUIDE])
+
+
+def about(app_version):
+    """About: JSON [title, text] (the desktop's About, with the phone's parts)."""
+    import yt_dlp
+
+    import ytd_android
+
+    where = os.path.dirname(os.path.dirname(yt_dlp.__file__))
+    source = ("updated in the app" if os.path.basename(where) == ytd_android.UPDATED else "came with the app")
+    return json.dumps([f"YouTube Downloader v{app_version}",
+                       f"Downloads videos from YouTube, {'Twitter (X)' if E.twitter_name else 'X (Twitter)'}, "
+                       "Instagram, TikTok, Facebook, SoundCloud, Twitch, Dailymotion, Niconico and other sites, and "
+                       "Spotify tracks (found on YouTube).\n\n"
+                       f"yt-dlp {yt_dlp.version.__version__}  ({source})\n"
+                       f"ffmpeg: {'built in' if E.find_ffmpeg() else 'not found'}\n"
+                       f"QuickJS: {'built in, used when YouTube needs it' if E.find_quickjs() else 'not found'}\n\n"
+                       "When downloads stop working, use Menu > Update yt-dlp."])
+
+
+def set_dark(on):
+    """Menu > Dark mode was toggled (the desktop's View > Dark mode)."""
+    global _dark
+    with _lock:
+        _dark = bool(on)
+        _save_settings()
+        _touch_quiet()
 
 
 # ---- Menu > Update yt-dlp (the desktop's Help > Update yt-dlp, same words) ----------------------------------------

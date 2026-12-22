@@ -59,30 +59,33 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
 
-/** The desktop app's colours (ytdown/theme.py, dark). */
+/** The desktop app's colours (ytdown/theme.py): dark, or light with Menu > Dark mode off (the design's "light"
+ *  board). They're read while drawing, so switching redraws every screen. */
 object C {
-    val Bg = Color(0xFF141519)
-    val Surface = Color(0xFF1D1E23)
-    val Field = Color(0xFF272930)
-    val Border = Color(0xFF2B2D34)
-    val BorderStrong = Color(0xFF3A3D45)
-    val Text = Color(0xFFECECF1)
-    val Muted = Color(0xFF989AA4)
-    val Faint = Color(0xFF5B5E67)
-    val Accent = Color(0xFF5865F2)
-    val AccentText = Color(0xFF99A1FF)
-    val Success = Color(0xFF4CC38A)
-    val Warn = Color(0xFFE5AD3C)
-    val Error = Color(0xFFF26B6B)
-    val AccentBg = Color(0xFF262B4D)
-    val SuccessBg = Color(0xFF1A3024)
-    val WarnBg = Color(0xFF352A17)
-    val ErrorBg = Color(0xFF3B1F21)
-    val NeutralBg = Color(0xFF2A2C33)
+    var dark by mutableStateOf(true)
+    private fun c(dark: Long, light: Long) = Color(if (this.dark) dark else light)
+    val Bg get() = c(0xFF141519, 0xFFF4F5F8)
+    val Surface get() = c(0xFF1D1E23, 0xFFFFFFFF)
+    val Field get() = c(0xFF272930, 0xFFEEF0F4)
+    val Border get() = c(0xFF2B2D34, 0xFFE3E5EA)
+    val BorderStrong get() = c(0xFF3A3D45, 0xFFD3D6DC)
+    val Text get() = c(0xFFECECF1, 0xFF16171B)
+    val Muted get() = c(0xFF989AA4, 0xFF686C75)
+    val Faint get() = c(0xFF5B5E67, 0xFFA6A9B0)
+    val Accent get() = c(0xFF5865F2, 0xFF5865F2)
+    val AccentText get() = c(0xFF99A1FF, 0xFF4752C4)
+    val Success get() = c(0xFF4CC38A, 0xFF1C8A4B)
+    val Warn get() = c(0xFFE5AD3C, 0xFFA86A0C)
+    val Error get() = c(0xFFF26B6B, 0xFFCF3434)
+    val AccentBg get() = c(0xFF262B4D, 0xFFE8EAFD)
+    val SuccessBg get() = c(0xFF1A3024, 0xFFE1F4E8)
+    val WarnBg get() = c(0xFF352A17, 0xFFFBEFD9)
+    val ErrorBg get() = c(0xFF3B1F21, 0xFFFBE3E3)
+    val NeutralBg get() = c(0xFF2A2C33, 0xFFECEEF2)
 }
 
-/** status -> (label, text colour, background), as ytdown/theme.STATUS. */
-val STATUS = mapOf(
+/** status -> (label, text colour, background), as ytdown/theme.STATUS (made when read: the colours follow the mode). */
+val STATUS get() = mapOf(
     "fetching" to Triple("Fetching info", C.Muted, C.NeutralBg),
     "ready" to Triple("Ready", C.Muted, C.NeutralBg),
     "queued" to Triple("Queued", C.AccentText, C.AccentBg),
@@ -124,6 +127,7 @@ class Screen(j: JSONObject) {
     val ask: String = j.optString("ask")  // a video link with a playlist in it: asked about
     val picker: String = j.optString("picker")  // a read playlist waiting in Choose videos
     val xBird = j.optBoolean("x_bird")  // Menu > Twitter bird and name for X posts
+    val dark = j.optBoolean("dark", true)  // Menu > Dark mode
     val updating = j.optBoolean("updating")  // Update yt-dlp is checking or downloading
     val updateAsk = j.optJSONArray("update_ask")  // [number, title, text, keep, go, action], or null
 }
@@ -189,6 +193,9 @@ interface Actions {
     fun openSignins()  // (Menu > Sign-ins)
     fun setXBird(on: Boolean)  // (Menu > Twitter bird and name for X posts)
     fun updateYtdlp()  // (Menu > Update yt-dlp…)
+    fun setDark(on: Boolean)  // (Menu > Dark mode)
+    fun openGuide()  // (Menu > How to use)
+    fun openAbout()  // (Menu > About)
 }
 
 // ---- small parts ---------------------------------------------------------------------------------------------------
@@ -384,23 +391,21 @@ fun TopBar(act: Actions) {
                 Icon(Ico.More, C.Text, 20.dp)
             }
             DropdownMenu(menu, { menu = false }, Modifier.background(C.Surface)) {
+                // (the design's menu: the desktop's File, Queue, View and Help, in that order)
                 DropdownMenuItem({ Text("Sign-ins…", color = C.Text) }, { menu = false; act.openSignins() })
+                MenuLine()
                 DropdownMenuItem({ Text("Retry failed", color = C.Text) }, { menu = false; act.retryFailed() })
-                // (the desktop's View option; the menu stays open, as a ticked item)
-                DropdownMenuItem({ Text("Twitter bird and name for X posts", color = C.Text) },
-                                 { act.setXBird(!XBird.on) },
-                                 trailingIcon = {
-                                     Box(Modifier.padding(start = 8.dp).size(20.dp).clip(RoundedCornerShape(5.dp))
-                                             .background(if (XBird.on) C.Accent else Color.Transparent)
-                                             .border(1.5.dp, if (XBird.on) C.Accent else C.Muted, RoundedCornerShape(5.dp)),
-                                         contentAlignment = Alignment.Center) {
-                                         if (XBird.on) Icon(Ico.Check, Color.White, 12.dp)
-                                     }
-                                 })
                 DropdownMenuItem({ Text("Clear finished", color = C.Text) }, { menu = false; act.clearFinished() })
+                MenuLine()
+                // (the View options stay open when ticked, as ticked menu items do)
+                TickItem("Dark mode", C.dark) { act.setDark(!C.dark) }
+                TickItem("Twitter bird and name for X posts", XBird.on) { act.setXBird(!XBird.on) }
+                MenuLine()
+                DropdownMenuItem({ Text("How to use", color = C.Text) }, { menu = false; act.openGuide() })
                 val canUpdate = !MenuState.busy && !MenuState.updating
                 DropdownMenuItem({ Text("Update yt-dlp…", color = if (canUpdate) C.Text else C.Muted) },
                                  { menu = false; act.updateYtdlp() }, enabled = canUpdate)
+                DropdownMenuItem({ Text("About", color = C.Text) }, { menu = false; act.openAbout() })
             }
         }
     }
@@ -561,6 +566,52 @@ fun ActivityPanel(screen: Screen, act: Actions) {
                         Text(e.getString(2), color = C.Text, fontSize = 13.sp)
                         if (e.getString(3).isNotEmpty()) Text(e.getString(3), color = C.Muted, fontSize = 12.sp)
                     }
+                }
+            }
+        }
+    }
+}
+
+/** A line between the menu's groups (the design's hr). */
+@Composable
+fun MenuLine() = Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().height(1.dp).background(C.Border))
+
+/** A menu item with a tick box (the desktop's checked View items). */
+@Composable
+fun TickItem(text: String, on: Boolean, toggle: () -> Unit) {
+    DropdownMenuItem({ Text(text, color = C.Text) }, toggle, trailingIcon = {
+        Box(Modifier.padding(start = 8.dp).size(20.dp).clip(RoundedCornerShape(5.dp))
+                .background(if (on) C.Accent else Color.Transparent)
+                .border(1.5.dp, if (on) C.Accent else C.Muted, RoundedCornerShape(5.dp)),
+            contentAlignment = Alignment.Center) {
+            if (on) Icon(Ico.Check, Color.White, 12.dp)
+        }
+    })
+}
+
+/** Menu > How to use: the desktop's guide with the phone's words (phone.GUIDE), as [[heading, [paragraphs]]]. */
+@Composable
+fun GuideScreen(sections: org.json.JSONArray, back: () -> Unit) {
+    BackHandler(onBack = back)
+    Column(Modifier.fillMaxSize().background(C.Bg)) {
+        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(48.dp).clickable(onClick = back), contentAlignment = Alignment.Center) {
+                Icon(Ico.Back, C.Text, 22.dp)
+            }
+            Text("How to use", color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                   .padding(start = 16.dp, end = 16.dp, bottom = 28.dp)) {
+            Text("How to use YouTube Downloader", color = C.Text, fontSize = 18.sp, fontWeight = FontWeight.Medium,
+                 modifier = Modifier.padding(top = 4.dp, bottom = 2.dp))
+            for (i in 0 until sections.length()) {
+                val s = sections.getJSONArray(i)
+                Text(s.getString(0), color = C.AccentText, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                     modifier = Modifier.padding(top = 16.dp))
+                val ps = s.getJSONArray(1)
+                for (j in 0 until ps.length()) {
+                    Text(ps.getString(j), color = C.Text, fontSize = 14.sp, lineHeight = 20.sp,
+                         modifier = Modifier.padding(top = 8.dp))
                 }
             }
         }
