@@ -51,6 +51,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
@@ -119,6 +121,38 @@ class Screen(j: JSONObject) {
     val reading = j.optInt("reading")  // playlists being read
     val ask: String = j.optString("ask")  // a video link with a playlist in it: asked about
     val picker: String = j.optString("picker")  // a read playlist waiting in Choose videos
+    val xBird = j.optBoolean("x_bird")  // Menu > Twitter bird and name for X posts
+}
+
+/** Menu > Twitter bird and name for X posts, as the last state said (the badges read it). */
+object XBird {
+    var on by mutableStateOf(false)
+}
+
+// Twitter's bird: the "twitter" icon of Font Awesome Free 5 (CC BY 4.0, fontawesome.com) in a 512 x 512 box (the
+// desktop's widgets._BIRD)
+private const val BIRD = "M459.37 151.716c.325 4.548.325 9.097.325 13.645 0 138.72-105.583 298.558-298.558 298.558-59.452 0-114.68" +
+    "-17.219-161.137-47.106 8.447.974 16.568 1.299 25.34 1.299 49.055 0 94.213-16.568 130.274-44.832-46.132-.975" +
+    "-84.792-31.188-98.112-72.772 6.498.974 12.995 1.624 19.818 1.624 9.421 0 18.843-1.3 27.614-3.573-48.081" +
+    "-9.747-84.143-51.98-84.143-102.985v-1.299c13.969 7.797 30.214 12.67 47.431 13.319-28.264-18.843-46.781" +
+    "-51.005-46.781-87.391 0-19.492 5.197-37.36 14.294-52.954 51.655 63.675 129.3 105.258 216.365 109.807-1.624" +
+    "-7.797-2.599-15.918-2.599-24.04 0-57.828 46.782-104.934 104.934-104.934 30.213 0 57.502 12.67 76.67 33.137" +
+    " 23.715-4.548 46.456-13.32 66.599-25.34-7.798 24.366-24.366 44.833-46.132 57.827 21.117-2.273 41.584-8.122" +
+    " 60.426-16.243-14.292 20.791-32.161 39.308-52.628 54.253z"
+private val birdPath by lazy { androidx.compose.ui.graphics.vector.PathParser().parsePathString(BIRD).toPath() }
+
+/** Twitter's white bird on its blue (widgets._bird_badge). */
+@Composable
+fun BirdBadge(size: Dp = 20.dp) {
+    Box(Modifier.size(size).clip(RoundedCornerShape(size * 0.26f)).background(Color(0xFF1D9BF0))) {
+        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+            val pad = this.size.width * 0.17f
+            val k = this.size.width * 0.66f / 512f
+            translate(pad, pad + this.size.width * 0.01f) {
+                scale(k, k, androidx.compose.ui.geometry.Offset.Zero) { drawPath(birdPath, Color.White) }
+            }
+        }
+    }
 }
 
 /** What the screens ask the app to do. */
@@ -139,6 +173,8 @@ interface Actions {
     fun clearLog()
     fun copyLog(text: String)
     fun retryFailed()
+    fun openSignins()  // (Menu > Sign-ins)
+    fun setXBird(on: Boolean)  // (Menu > Twitter bird and name for X posts)
 }
 
 // ---- small parts ---------------------------------------------------------------------------------------------------
@@ -186,6 +222,7 @@ fun Pill(status: String, text: String) {
 /** The site's tile on the thumbnail (the desktop's site badges, simplified). */
 @Composable
 fun SiteBadge(site: String) {
+    if (site == "x" && XBird.on) return BirdBadge()
     val (bg, glyph) = when (site) {
         "youtube" -> Color(0xFFFF0033) to "▶"
         "spotify" -> Color(0xFF1ED760) to "♫"
@@ -287,7 +324,19 @@ fun TopBar(act: Actions) {
                 Icon(Ico.More, C.Text, 20.dp)
             }
             DropdownMenu(menu, { menu = false }, Modifier.background(C.Surface)) {
+                DropdownMenuItem({ Text("Sign-ins…", color = C.Text) }, { menu = false; act.openSignins() })
                 DropdownMenuItem({ Text("Retry failed", color = C.Text) }, { menu = false; act.retryFailed() })
+                // (the desktop's View option; the menu stays open, as a ticked item)
+                DropdownMenuItem({ Text("Twitter bird and name for X posts", color = C.Text) },
+                                 { act.setXBird(!XBird.on) },
+                                 trailingIcon = {
+                                     Box(Modifier.padding(start = 8.dp).size(20.dp).clip(RoundedCornerShape(5.dp))
+                                             .background(if (XBird.on) C.Accent else Color.Transparent)
+                                             .border(1.5.dp, if (XBird.on) C.Accent else C.Muted, RoundedCornerShape(5.dp)),
+                                         contentAlignment = Alignment.Center) {
+                                         if (XBird.on) Icon(Ico.Check, Color.White, 12.dp)
+                                     }
+                                 })
                 DropdownMenuItem({ Text("Clear finished", color = C.Text) }, { menu = false; act.clearFinished() })
             }
         }

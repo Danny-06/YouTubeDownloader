@@ -49,6 +49,7 @@ def start(data_dir):
         os.makedirs(data_dir, exist_ok=True)
         _settings_path = os.path.join(data_dir, "settings.json")
         _load_settings()
+        _load_signins()
         _store = Q.QueueStore(data_dir)
         items = _store.load()
         for it in items:
@@ -85,12 +86,15 @@ def _load_settings():
         st.audio_lang = None
     if s.get("defaults_site") in E.DEFAULT_SITES:
         _defaults_site = s["defaults_site"]
+    # Menu > Twitter bird and name for X posts (the desktop's View option): Twitter's bird on X cards, and "Twitter"
+    # in the texts, instead of X
+    E.twitter_name = s.get("x_bird") is True
 
 
 def _save_settings():
     data = {"site_defaults": {k: {f: v for f, v in st.__dict__.items() if f != "audio_lang"}
                               for k, st in _site_defaults.items()},
-            "defaults_site": _defaults_site}
+            "defaults_site": _defaults_site, "x_bird": E.twitter_name}
     tmp = _settings_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(Q.dumps(data))
@@ -460,7 +464,16 @@ def state(known=-1):
             # playlists: how many are being read, the first video link to ask about, the first list to choose from
             "reading": _reading, "ask": _asks[0] if _asks else "",
             "picker": min(_lists, key=int) if _lists else "",
+            "x_bird": E.twitter_name,
         })
+
+
+def set_x_bird(on):
+    """Menu > Twitter bird and name for X posts was toggled."""
+    with _lock:
+        E.twitter_name = bool(on)
+        _save_settings()
+        _touch()  # (the cards' badges and texts)
 
 
 # ---- queue actions -----------------------------------------------------------------------------------------------
@@ -1309,3 +1322,142 @@ def _mime(path):
             "txt": "text/plain", "srt": "application/x-subrip", "vtt": "text/vtt", "ass": "text/plain",
             "cue": "text/plain", "xml": "text/xml", "ffmetadata": "text/plain", "gif": "image/gif"}.get(
         ext, "application/octet-stream")
+
+
+# ---- sign-ins: each site signs in on its own page inside the app (a phone has no browser whose sign-ins could be
+# read); the cookies the page got go to a cookies.txt per site, which yt-dlp gets for that site only
+# (engine.site_logins). A cookies.txt file can still be chosen: it's used for the sites without their own sign-in.
+# Iwara isn't offered: yt-dlp signs in there with a user name and password, never with cookies.
+# key: (sign-in page, hosts whose cookies are kept, the cookies that say the page is signed in)
+SIGNIN_SITES = {
+    "instagram": ("https://www.instagram.com/accounts/login/", ("instagram.com",), ("sessionid",)),
+    "x": ("https://x.com/i/flow/login", ("x.com", "twitter.com"), ("auth_token",)),
+    "tiktok": ("https://www.tiktok.com/login", ("tiktok.com",), ("sid_tt", "sessionid")),
+    "facebook": ("https://www.facebook.com/login/", ("facebook.com",), ("c_user",)),
+    "twitch": ("https://www.twitch.tv/login", ("twitch.tv",), ("auth-token",)),
+    "niconico": ("https://account.nicovideo.jp/login", ("nicovideo.jp",), ("user_session",)),
+}
+SHARED_FILE = "cookies.txt"
+
+
+def _signins_dir():
+    return os.path.join(os.path.dirname(_settings_path), "signins")
+
+
+def _load_signins():
+    """At start: the sign-ins kept from before, and the phone's menu name in the core's messages."""
+    E.SIGNINS_MENU = "Menu > Sign-ins"
+    E.site_logins.clear()
+    folder = _signins_dir()
+    for key in SIGNIN_SITES:
+        path = os.path.join(folder, f"{key}.txt")
+        if os.path.isfile(path):
+            E.site_logins[key] = path
+    shared = os.path.join(folder, SHARED_FILE)
+    E.logins.update(browser="", file=shared if os.path.isfile(shared) else "")
+
+
+def signins_state():
+    """The Sign-ins screen: the sites (in the design's order), whether each is signed in, and the chosen file."""
+    names = [E.site_name(k) for k in SIGNIN_SITES]
+    others = ", ".join(names[1:-1]) + " and " + names[-1]
+    return json.dumps({
+        "text": f"{names[0]} shows most posts, and {others} some (age-restricted, private, subscribers only), only "
+                "to people who are signed in. Sign in to a site here: its own page opens inside the app. A sign-in "
+                "is used for that site only, never for YouTube.\n\nSigning in with Google or Apple doesn't work inside "
+                "the app (they refuse pages inside apps): use the site's own password, or a cookies.txt file.",
+        "sites": [{"key": k, "name": E.site_name(k), "signed_in": k in E.site_logins} for k in SIGNIN_SITES],
+        "file": bool(E.logins.get("file")),
+    })
+
+
+def signin_page(key):
+    """What the sign-in page needs: the page, and the addresses whose cookies are read when it closes."""
+    page, hosts, _ = SIGNIN_SITES[key]
+    reads = []
+    for h in hosts:
+        reads += [f"https://{h}", f"https://www.{h}"]
+    reads += {"x": ["https://api.x.com"], "twitch": ["https://gql.twitch.tv"],  # (yt-dlp asks these with it)
+              "niconico": ["https://account.nicovideo.jp"]}.get(key, [])
+    return json.dumps({"key": key, "name": E.site_name(key), "page": page, "reads": reads})
+
+
+def signin_save(key, cookies):
+    """The sign-in page closed. cookies: JSON {address: Android's cookie string ("a=1; b=2")}. Kept when the page
+    is signed in (its sign-in cookie is there): returns "signed_in", else "" (nothing kept)."""
+    import urllib.parse
+    _page, hosts, needed = SIGNIN_SITES[key]
+    try:
+        got = json.loads(cookies)
+    except ValueError:
+        got = {}
+    found = {}  # (domain, name) -> value
+    for address, text in (got if isinstance(got, dict) else {}).items():
+        host = urllib.parse.urlparse(address).hostname or ""
+        base = next((h for h in hosts if host == h or host.endswith("." + h)), None)
+        if base is None or not isinstance(text, str):
+            continue
+        for part in text.split(";"):
+            name, sep, value = part.strip().partition("=")
+            if sep and name and not re.search(r"\s", name) and not re.search(r"[\t\r\n]", value):
+                found.setdefault(("." + base, name), value)
+    if not any(name in needed for _, name in found):
+        return ""
+    expires = int(time.time()) + 365 * 24 * 3600  # (Android doesn't say; the site ends the session when it wants)
+    # (Netscape cookies.txt: domain, its subdomains too, path, https only, expiry, name, value)
+    lines = ["# Netscape HTTP Cookie File", "# The sign-in made on the site's page in YouTube Downloader for Android"]
+    lines += ["\t".join((d, "TRUE", "/", "TRUE", str(expires), n, v)) for (d, n), v in sorted(found.items())]
+    folder = _signins_dir()
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"{key}.txt")
+    with open(path + ".part", "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(path + ".part", path)
+    had = key in E.site_logins
+    E.site_logins[key] = path
+    if not had:
+        log("ok", f"Signed in to {E.site_name(key)}", "used for its videos only, never for YouTube")
+    return "signed_in"
+
+
+def signout(key):
+    """Sign out: the kept sign-in goes (the app clears the page's own cookies). Returns the new state."""
+    path = E.site_logins.pop(key, None) or os.path.join(_signins_dir(), f"{key}.txt")
+    _remove_quietly(path)
+    log("info", f"Signed out of {E.site_name(key)}")
+    return signins_state()
+
+
+def signin_file(path):
+    """A cookies.txt file chosen (the app copied it to `path`): kept when it can be read. Returns "" or why not."""
+    import http.cookiejar
+    jar = http.cookiejar.MozillaCookieJar()
+    try:
+        jar.load(path, ignore_discard=True, ignore_expires=True)
+    except (OSError, http.cookiejar.LoadError, UnicodeDecodeError):
+        _remove_quietly(path)
+        return "That file isn't a cookies.txt file (the Netscape format browser extensions export): choose another."
+    if not len(jar):
+        _remove_quietly(path)
+        return "That cookies.txt file has no cookies in it: export it again while signed in."
+    folder = _signins_dir()
+    os.makedirs(folder, exist_ok=True)
+    shared = os.path.join(folder, SHARED_FILE)
+    os.replace(path, shared)
+    E.logins.update(browser="", file=shared)
+    log("ok", "Sign-ins: cookies.txt file chosen", "used for the sites not signed in to here")
+    return ""
+
+
+def remove_signin_file():
+    _remove_quietly(os.path.join(_signins_dir(), SHARED_FILE))
+    E.logins.update(browser="", file="")
+    log("info", "Sign-ins: cookies.txt file removed")
+    return signins_state()
+
+
+def _remove_quietly(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass

@@ -126,6 +126,9 @@ def links():
     need(E.clean_error("ERROR: [SpankBang] a5nfp: Unable to download webpage: HTTP Error 403: Forbidden (caused by "
                        "<HTTPError 403: Forbidden>)").startswith("SpankBang refused the request (HTTP 403)"),
          "403 page = refused, not gone")
+    need(E.clean_error("ERROR: [SomeSite] Some Video Title: Unable to download webpage: HTTP Error 403: Forbidden "
+                       "(caused by <HTTPError 403: Forbidden>)").startswith("The site refused the request (HTTP 403)"),
+         "403 from a site the app doesn't list, in plain words too")
     for raw in ("Unable to download webpage: Failed to perform, curl: (60) SSL: unable to obtain common name from "
                 "peer certificate", "Unable to download webpage: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify "
                 "failed: self-signed certificate"):  # (the PC's curl and the phone's Python say it differently)
@@ -743,6 +746,51 @@ def deno_download(workdir):
         D.app_dir, D._get, D.version_of = real
 
 
+def site_signins(workdir):
+    """The Android app's own sign-in per site (engine.site_logins): used for that site only, before the shared one;
+    YouTube never; its words when the file is gone or the site still wants a sign-in."""
+    path = os.path.join(workdir, "x-cookies.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t2000000000\tauth_token\tabc\n")
+    old = dict(E.logins), dict(E.site_logins), E.SIGNINS_MENU
+    try:
+        E.logins.update(browser="", file="")
+        E.site_logins.clear()
+        E.site_logins["x"] = path
+        E.SIGNINS_MENU = "Menu > Sign-ins"
+        eq(E.login_options("https://x.com/a/status/1"), {"cookiefile": path}, "x uses its own sign-in")
+        eq(E.login_options("https://www.instagram.com/reel/a/"), {}, "instagram doesn't get x's")
+        eq(E.login_options("https://www.youtube.com/watch?v=x"), {}, "youtube never gets a sign-in")
+        E.logins["file"] = path + ".shared"
+        open(E.logins["file"], "w").close()
+        eq(E.login_options("https://x.com/a/status/1"), {"cookiefile": path}, "own sign-in before the shared file")
+        eq(E.login_options("https://www.tiktok.com/@a/video/1"), {"cookiefile": E.logins["file"]},
+           "other sites get the shared file")
+        E.logins["file"] = ""
+        need("in Menu > Sign-ins" in E.clean_error("ERROR: [twitter] 1: NSFW tweet requires authentication"),
+             "signed-in failure names the phone's menu")
+        need("sign out of X and in again" in E.clean_error("ERROR: [twitter] 1: NSFW tweet requires authentication"),
+             "signed-in failure says to sign in again")
+        eq(E.clean_error("ERROR: [Instagram] a: Requested content is not available, rate-limit reached or login "
+                         "required"),
+           f"Instagram only shows this when signed in (or the post is gone). Sign in with Menu > Sign-ins.",
+           "not signed in to instagram")
+        need(E.clean_error("ERROR: [twitter] 1: HTTP Error 401: Unauthorized").startswith(
+            "X refused the sign-in, and the post isn't public"), "x refused its own sign-in")
+        os.remove(path)
+        try:
+            E.login_options("https://x.com/a/status/1")
+            need(False, "a gone sign-in file is said")
+        except RuntimeError as ex:
+            eq(str(ex), "The X sign-in is gone: sign in again in Menu > Sign-ins.", "gone sign-in words")
+    finally:
+        E.logins.clear()
+        E.logins.update(old[0])
+        E.site_logins.clear()
+        E.site_logins.update(old[1])
+        E.SIGNINS_MENU = old[2]
+
+
 def main():
     workdir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.environ.get("TEMP", "."), "ytd_units")
     r = C.Results(workdir, "units")
@@ -757,6 +805,7 @@ def main():
     r.case("spotify", spotify)
     r.case("review fixes", review_fixes, workdir)
     r.case("js on demand", js_on_demand)
+    r.case("site sign-ins", site_signins, workdir)
     r.case("deno download", deno_download, workdir)
     r.finish()
 

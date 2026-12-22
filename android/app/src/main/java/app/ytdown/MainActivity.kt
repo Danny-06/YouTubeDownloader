@@ -63,8 +63,15 @@ class MainActivity : ComponentActivity(), Actions {
                     val d = defaults.value
                     val pl = picker.value
                     val cs = cut.value
+                    val sp = signinPage.value
+                    val si = signins.value
                     if (cs != null) {
                         CutScreen(cs, cutActs)
+                    } else if (sp != null) {
+                        SigninPage(sp) { cookies -> signinClosed(sp, cookies) }
+                    } else if (si != null) {
+                        SigninsScreen(si, signinNote.value, { signins.value = null; signinNote.value = "" }, ::signIn,
+                                      ::signOut, ::chooseCookies, ::removeCookies)
                     } else if (pl != null) {
                         PickerScreen(pl, { closePicker(pl.id, it) }, { closePicker(pl.id, null) }) { urls ->
                             getSystemService(ClipboardManager::class.java)
@@ -135,6 +142,7 @@ class MainActivity : ComponentActivity(), Actions {
             val s = Screen(JSONObject(text))
             version = s.version
             screen.value = s
+            XBird.on = s.xBird
             sheetUid?.let { uid -> call("sheet", uid) { showSheet(uid, it) } }  // (its status may have changed)
             answered.retainAll { it == s.ask }  // (the same link shared again later is asked again)
             // a playlist read and waiting: Choose videos opens (one at a time, the oldest first)
@@ -473,4 +481,64 @@ class MainActivity : ComponentActivity(), Actions {
     private fun setDefaultsSite(site: String) = call("set_defaults_site", site) { reloadDefaults() }
     private fun setDefault(key: String, value: Any) = call("set_default", key, value) { reloadDefaults() }
     private fun applyDefaults() = call("apply_defaults") { reloadDefaults() }
+
+    // ---- Menu > Sign-ins: a page per site inside the app, or a cookies.txt file ----
+    private val signins = mutableStateOf<SigninsData?>(null)
+    private val signinPage = mutableStateOf<SigninPageData?>(null)
+    private val signinNote = mutableStateOf("")
+
+    override fun setXBird(on: Boolean) { XBird.on = on; call("set_x_bird", on) }  // (the tick turns at once)
+
+    override fun openSignins() = call("signins_state") { j -> runOnUiThread { signins.value = SigninsData(JSONObject(j.toString())) } }
+
+    private fun signIn(key: String) = call("signin_page", key) { j ->
+        runOnUiThread { signinPage.value = SigninPageData(JSONObject(j.toString())) }
+    }
+
+    /** The sign-in page closed: kept when signed in, else the list says nothing changed. */
+    private fun signinClosed(p: SigninPageData, cookies: Map<String, String>) {
+        signinPage.value = null
+        call("signin_save", p.key, JSONObject(cookies).toString()) { j ->
+            val kept = j?.toString() == "signed_in"
+            runOnUiThread {
+                signinNote.value = if (kept) "" else "Not signed in to ${p.name}: nothing was kept."
+            }
+            openSignins()
+        }
+    }
+
+    private fun signOut(key: String) = call("signin_page", key) { j ->
+        val p = SigninPageData(JSONObject(j.toString()))
+        runOnUiThread {
+            clearSiteCookies(p.reads)
+            android.webkit.WebStorage.getInstance().deleteAllData()  // (the sites' own stored sign-in state too)
+            signinNote.value = ""
+            call("signout", key) { s -> runOnUiThread { signins.value = SigninsData(JSONObject(s.toString())) } }
+        }
+    }
+
+    private val pickCookies = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        worker.execute {
+            val why = try {
+                val dir = java.io.File(filesDir, "data/signins").apply { mkdirs() }
+                val copy = java.io.File(dir, "chosen.part")
+                contentResolver.openInputStream(uri)!!.use { input ->
+                    copy.outputStream().use { out -> input.copyTo(out) }
+                }
+                phone?.callAttr("signin_file", copy.absolutePath)?.toString() ?: ""
+            } catch (e: Exception) {
+                "Couldn't read that file: ${e.message}"
+            }
+            runOnUiThread { signinNote.value = why }
+            openSignins()
+        }
+    }
+
+    private fun chooseCookies() = pickCookies.launch(arrayOf("text/plain", "application/octet-stream", "*/*"))
+
+    private fun removeCookies() = call("remove_signin_file") { s ->
+        runOnUiThread { signinNote.value = ""; signins.value = SigninsData(JSONObject(s.toString())) }
+    }
 }

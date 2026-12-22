@@ -184,6 +184,9 @@ def clean_error(err):
         return social
     if re.search(r"unable to obtain file audio codec", msg, re.I):
         return "This video has no sound, so there's no audio to save."
+    if re.search(r"Unable to download webpage: HTTP Error 403", msg, re.I):  # (the listed sites' say their name)
+        return ("The site refused the request (HTTP 403): it may be blocking downloads from this network for now, or "
+                "the video is private or gone. Open it in the browser to check, or try again later.")
     msg = re.sub(r"^(ERROR:\s*)?(\[[^\]]+\]\s*)?([\w-]{6,}:\s*)?", "", msg.strip())
     msg = msg.replace("\n", " ").strip()
     # Drop yt-dlp's command-line advice (cookies, wiki links…): it doesn't apply in this app.
@@ -199,9 +202,12 @@ def site_name(site):
     return "Twitter" if site == "x" and twitter_name else SITE_NAMES.get(site, "")
 
 
+SIGNINS_MENU = "File > Sign-ins"  # (the Android app's is "Menu > Sign-ins")
+
+
 def signins_menu():
     """Where the sign-ins are set, as the menu names it."""
-    return "File > Sign-ins"
+    return SIGNINS_MENU
 
 
 def login_hint():
@@ -242,6 +248,10 @@ def _social_error(msg):
     if re.search(r"no video could be found|no video formats found|There's no video in this|Video #\d+ is unavailable",
                  msg, re.I):
         return "This post has no video."
+    key = sites.error_site(msg)
+    if _signin_refused(msg) and key in site_logins:
+        return (f"{site} refused the sign-in, and the post isn't public. The account may be locked for now (check "
+                f"it on {site}), or the sign-in expired: sign out of {site} and in again in {signins_menu()}.")
     if _signin_refused(msg) and (logins.get("browser") or logins.get("file")):
         where = f"in {logins['browser']}" if logins.get("browser") else "in the cookies.txt file"
         return (f"{site} refused the sign-in {where}, and the post isn't public. The account may be locked for "
@@ -249,14 +259,26 @@ def _social_error(msg):
                 f"the file again, if you use one), or change {signins_menu()}.")
     if re.search(r"log ?in|login|authenticat|cookies|empty media response|NSFW|age.restricted|protected", msg,
                  re.I):
-        signed_in = bool(logins.get("browser") or logins.get("file"))
-        return (f"{site} only shows this when signed in, and the sign-in didn't work: open the post in the browser "
-                f"to check you're signed in there." if signed_in else
+        return (_signin_failed(key, site, "post") if _signed_in(key) else
                 f"{site} only shows this when signed in (or the post is gone). {login_hint()}")
     if re.search(r"Requested tweet is unavailable|tweet.{0,20}(?:deleted|unavailable|suspended)|"
                  r"Post.{0,20}(?:not found|unavailable)|HTTP Error 404", msg, re.I):
         return "This post isn't there anymore (deleted, or the account is private or suspended)."
     return ""
+
+
+def _signed_in(key):
+    """Whether a sign-in goes with this site's requests (its own from the Android app, or the browser's / the file)."""
+    return bool(site_logins.get(key) or logins.get("browser") or logins.get("file"))
+
+
+def _signin_failed(key, name, what):
+    """Signed in, and the site still wants a sign-in."""
+    if key in site_logins:  # (the Android app's own sign-in for this site)
+        return (f"{name} only shows this when signed in, and the sign-in didn't work: open the {what} on {name} to "
+                f"check it's there for your account, or sign out of {name} and in again in {signins_menu()}.")
+    return (f"{name} only shows this when signed in, and the sign-in didn't work: open the {what} in the browser "
+            f"to check you're signed in there.")
 
 
 def _site_error(msg, s, name):
@@ -266,9 +288,7 @@ def _site_error(msg, s, name):
         return f"{name} doesn't show this in your country (or on this network)."
     if s.login and re.search(r"log ?in|logged.in|sign.?in|authenticat|cookies|subscri|members|age.restricted|"
                              r"need.{0,20}account|private video", msg, re.I):
-        signed_in = bool(logins.get("browser") or logins.get("file"))
-        return (f"{name} only shows this when signed in, and the sign-in didn't work: open the video in the browser "
-                f"to check you're signed in there." if signed_in else
+        return (_signin_failed(s.key, name, "video") if _signed_in(s.key) else
                 f"{name} only shows this when signed in (or it's gone). {login_hint()}")
     if re.search(r"CERTIFICATE_VERIFY_FAILED|SSL: unable to obtain common name|SSL certificate problem|"
                  r"certificate verify failed", msg, re.I):  # (Rule34Video's DDoS guard on 2026-12-22)
@@ -561,12 +581,19 @@ class MultiVideo(Exception):
 # or a cookies.txt file. Set by the app from its settings.
 BROWSERS = ["Firefox", "Chrome", "Edge", "Brave", "Opera", "Vivaldi", "Chromium"]
 logins = {"browser": "", "file": ""}
+# The Android app signs in to each site on its own page: site key -> that site's cookies.txt (used before `logins`).
+site_logins = {}
 
 
 def login_options(url):
     s = site_info(url)
     if s is None or not s.login:
         return {}
+    own = site_logins.get(s.key)
+    if own:
+        if not os.path.isfile(own):
+            raise RuntimeError(f"The {s.name} sign-in is gone: sign in again in {signins_menu()}.")
+        return {"cookiefile": own}
     if logins.get("file"):
         if not os.path.isfile(logins["file"]):  # (yt-dlp would go on without it, and say a login is needed)
             raise RuntimeError(f"The cookies.txt file isn't there anymore: choose it again in {signins_menu()}.")
