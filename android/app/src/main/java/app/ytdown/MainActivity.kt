@@ -132,7 +132,8 @@ class MainActivity : ComponentActivity(), Actions {
     }
 
     /** A link shared from another app (YouTube, Spotify, TikTok...) is added, as pasting it would.
-     *  From the PC: am start -n app.ytdown/.MainActivity --ez download_all true starts Download all. */
+     *  From the PC: am start -n app.ytdown.debug/app.ytdown.MainActivity --ez download_all true starts Download all
+     *  (test builds; the release is app.ytdown). */
     private fun handle(intent: Intent?) {
         val p = phone ?: return
         if (intent?.action == Intent.ACTION_SEND) {
@@ -566,8 +567,10 @@ class MainActivity : ComponentActivity(), Actions {
 
     override fun checkAppUpdate() = call("check_app_update", appVersion, false)
 
-    /** Once a day at start, quietly: only a newer version says anything. */
+    /** Once a day at start, quietly: only a newer version says anything. Not in test builds (app.ytdown.debug):
+     *  the releases are the other app, and installing one from here would replace the user's real app. */
     private fun dailyAppCheck() {
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) return
         val prefs = getSharedPreferences("ui", MODE_PRIVATE)
         val now = System.currentTimeMillis()
         if (now - prefs.getLong("app_checked", 0) < 24 * 3600 * 1000L) return

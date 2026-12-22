@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test builds' name (app.ytdown.debug), so they're told apart from the released app on the phone -->
+<resources>
+    <string name="app_name">YouTube Downloader (test)</string>
+</resources>

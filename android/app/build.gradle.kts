@@ -51,6 +51,12 @@ android {
             isMinifyEnabled = false  // (Chaquopy and the Python side call Kotlin by name: no shrinking)
             if (keyProps.isFile) signingConfig = signingConfigs.getByName("release")
         }
+        // Test builds are their own app, "YouTube Downloader (test)" (src/debug/res), installed beside the release
+        // without touching it or its data: a different key can't replace the release, and its data stays private
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-test"
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

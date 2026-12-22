@@ -185,7 +185,11 @@ The app has its real screens now (Compose, the design's sizes and the desktop's 
 3. Copy `app/build/outputs/apk/release/app-release.apk` to `YouTubeDownloader-android-<version>.apk`.
 4. `gh release create android-v<version> YouTubeDownloader-android-<version>.apk --latest=false --title "YouTube Downloader for Android <version>" --notes "..."` (`--latest=false` keeps the desktop's release as GitHub's Latest).
 5. Phones with the app find it within a day, or at once with Menu > Check for app updates.
-6. First release only: a phone with a test (debug) build must uninstall it first (different key), which deletes the app's data; install the release APK by hand once. Later releases update in the app.
+6. Later releases update in the app. (1.0.0, 2026-12-22: the user's phone had a test build under the release's id, so it was uninstalled first, which deleted its data; since then test builds are their own app, below.)
+
+**Released:** 1.0.0 on 2026-12-22 (`android-v1.0.0`, APK SHA-256 `fc72d0069029d7a980e3f178401087a5a52cb8e6b0207016b5355be6b352f55b`), installed on the user's phone; About, the update check against GitHub and a download checked there.
+
+**Test builds** (`assembleDebug`) are a separate app: id `app.ytdown.debug`, named "YouTube Downloader (test)", version `<version>-test`, debuggable (run-as, `files/tests` hooks). They install beside the release without touching it or its data. Start them with `am start -n app.ytdown.debug/app.ytdown.MainActivity`. They don't run the daily update check (a release installed from there would replace the user's real app).
 
 Testing: the Python core's tests keep running on the PC; the app is tested on the user's phone over USB with adb (no emulator, user's choice 2026-12-21).
 
