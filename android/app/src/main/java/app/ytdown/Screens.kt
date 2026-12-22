@@ -52,6 +52,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -219,23 +221,69 @@ fun Pill(status: String, text: String) {
          modifier = Modifier.clip(RoundedCornerShape(50)).background(bg).padding(horizontal = 9.dp, vertical = 3.dp))
 }
 
-/** The site's tile on the thumbnail (the desktop's site badges, simplified). */
+/** The listed sites' badge colours and short marks (sites.py, the desktop's letter badges). YouTube, X and Instagram
+ *  are drawn instead (widgets.site_badge). */
+private val SITE_MARKS = mapOf(
+    "tiktok" to (0xFF101014 to "♪"), "facebook" to (0xFF1877F2 to "f"), "soundcloud" to (0xFFFF5500 to "SC"),
+    "spotify" to (0xFF1EB954 to "♫"), "twitch" to (0xFF9146FF to "Tw"), "dailymotion" to (0xFF000D1A to "d"),
+    "niconico" to (0xFF3C3C3C to "N"), "iwara" to (0xFF007380 to "I"), "pornhub" to (0xFFFF9900 to "ph"),
+    "xvideos" to (0xFFDE2626 to "XV"), "xnxx" to (0xFF195EC8 to "XN"), "xhamster" to (0xFFEA6125 to "xH"),
+    "redtube" to (0xFFCC0000 to "RT"), "youporn" to (0xFFEC567C to "YP"), "spankbang" to (0xFFB22234 to "SB"),
+    "eporner" to (0xFF104178 to "EP"), "tnaflix" to (0xFFE86C00 to "TF"), "txxx" to (0xFF0076BE to "TX"),
+    "rule34video" to (0xFF2E7D32 to "R34"), "peekvids" to (0xFF5A328C to "PV"))
+
+/** Where a video comes from, as the desktop draws it (widgets.site_badge): YouTube's play button on red, an X on
+ *  black, a camera on Instagram's orange-to-purple, the other listed sites' marks in their colour; nothing for sites
+ *  not listed. */
 @Composable
-fun SiteBadge(site: String) {
-    if (site == "x" && XBird.on) return BirdBadge()
-    val (bg, glyph) = when (site) {
-        "youtube" -> Color(0xFFFF0033) to "▶"
-        "spotify" -> Color(0xFF1ED760) to "♫"
-        "soundcloud" -> Color(0xFFFF5500) to "☁"
-        "instagram" -> Color(0xFFE1306C) to "◎"
-        "x" -> Color.Black to "X"
-        "tiktok" -> Color.Black to "♪"
-        "facebook" -> Color(0xFF1877F2) to "f"
-        "twitch" -> Color(0xFF9146FF) to "▮"
-        else -> C.NeutralBg to "•"
+fun SiteBadge(site: String, size: Dp = 20.dp) {
+    if (site == "x" && XBird.on) return BirdBadge(size)
+    val mark = SITE_MARKS[site]
+    if (site !in setOf("youtube", "x", "instagram") && mark == null) return
+    val shape = RoundedCornerShape(size * 0.26f)
+    val bg = when (site) {
+        "instagram" -> Modifier.background(androidx.compose.ui.graphics.Brush.linearGradient(
+            0f to Color(0xFFFEC44A), 0.35f to Color(0xFFF7543D), 0.65f to Color(0xFFD62976), 1f to Color(0xFF783CD6),
+            start = androidx.compose.ui.geometry.Offset(0f, Float.POSITIVE_INFINITY),
+            end = androidx.compose.ui.geometry.Offset(Float.POSITIVE_INFINITY, 0f)))
+        "youtube" -> Modifier.background(Color(0xFFFF0033))
+        "x" -> Modifier.background(Color(0xFF0F0F0F))
+        else -> Modifier.background(Color(mark!!.first))
     }
-    Box(Modifier.size(20.dp).clip(RoundedCornerShape(5.dp)).background(bg), contentAlignment = Alignment.Center) {
-        Text(glyph, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+    Box(Modifier.size(size).clip(shape).then(bg)) {
+        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+            val s = this.size.width
+            fun p(x: Float, y: Float) = androidx.compose.ui.geometry.Offset(x * s, y * s)
+            fun poly(pts: List<androidx.compose.ui.geometry.Offset>) = androidx.compose.ui.graphics.Path().apply {
+                moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) }; close()
+            }
+            when (site) {
+                "youtube" -> drawPath(poly(listOf(p(0.38f, 0.28f), p(0.38f, 0.72f), p(0.75f, 0.5f))), Color.White)
+                "x" -> {  // one thick and one thin stroke
+                    drawPath(poly(listOf(p(0.22f, 0.22f), p(0.38f, 0.22f), p(0.78f, 0.78f), p(0.62f, 0.78f))), Color.White)
+                    drawLine(Color.White, p(0.74f, 0.22f), p(0.26f, 0.78f), strokeWidth = s * 0.07f)
+                }
+                "instagram" -> {  // a camera: rounded square, lens, flash
+                    val w = androidx.compose.ui.graphics.drawscope.Stroke(s * 0.075f)
+                    drawRoundRect(Color.White, p(0.2f, 0.2f), androidx.compose.ui.geometry.Size(0.6f * s, 0.6f * s),
+                                  androidx.compose.ui.geometry.CornerRadius(0.17f * s), style = w)
+                    drawCircle(Color.White, 0.135f * s, p(0.5f, 0.5f), style = w)
+                    drawCircle(Color.White, 0.04f * s, p(0.66f, 0.34f))
+                }
+                else -> drawIntoCanvas { c ->  // the mark centred on its ink, as the desktop does
+                    val text = mark!!.second
+                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.WHITE
+                        typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT,
+                                                                    android.graphics.Typeface.BOLD)
+                        textSize = s * when (text.length) { 1 -> 0.62f; 2 -> 0.46f; else -> 0.36f }
+                    }
+                    val ink = android.graphics.Rect().also { paint.getTextBounds(text, 0, text.length, it) }
+                    c.nativeCanvas.drawText(text, (s - ink.width()) / 2f - ink.left, (s - ink.height()) / 2f - ink.top,
+                                            paint)
+                }
+            }
+        }
     }
 }
 
