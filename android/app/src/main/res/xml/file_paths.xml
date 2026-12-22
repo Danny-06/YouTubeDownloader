@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the app may hand to other apps by a content:// link: only a downloaded app update, for Android's installer -->
+<paths>
+    <files-path name="updates" path="updates/" />
+</paths>

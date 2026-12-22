@@ -171,6 +171,22 @@ The app has its real screens now (Compose, the design's sizes and the desktop's 
 - **Tablet layout:** skipped (user's choice 2026-12-22).
 - Also: a 403 from a site the app doesn't list now gets the plain words the listed sites get ("The site refused the request (HTTP 403)…"), seen in the cutter's preview.
 
+### Step 5: release (2026-12-22)
+
+- **The repo is public** (user's choice 2026-12-22), so the app can read its releases. Before that the history was rewritten so every commit uses the GitHub noreply address instead of the user's email (all commit IDs changed; the old history is in the untracked `_backup/history-before-email/all.bundle`).
+- **Signing key:** `F:\development\YouTubeDownloader-signing\` (next to the repo, never in it; its README.txt says what's there). PKCS12, alias `ytdown`, RSA 4096, until 2054; certificate SHA-256 `ae697293ec97458f84d5fb5d143de3eced1d68bec09496a48aad29f735fa0f72`. The build reads its `keystore.properties`; without the folder, release builds stay unsigned. **Every release must be signed with it**: if it's lost, the app can't be updated (users would uninstall, losing their data). Keep a copy elsewhere.
+- **Version:** the Android app's own, in `app/build.gradle.kts` (versionName 1.0.0, versionCode 1; versionCode +1 each release). The desktop's stays in ytdown/version.py.
+- **Menu > Check for app updates…**, and quietly once a day at start: reads the repo's releases, takes the newest `android-v<version>` release with an `.apk` file (drafts and prereleases skipped), offers it ("Update the app?"), downloads it to `files/updates` checked against GitHub's size and SHA-256, asks "Install the update?" and hands it to Android's installer (FileProvider; `REQUEST_INSTALL_PACKAGES`). The first time Android asks to allow installing from this app: the user's switch; the update goes on when they come back. A running download stops as Cancel stops it before installing. The file is deleted at the next start. Debug builds can point the check elsewhere with `files/tests/releases_url`.
+- **Tested** (no GitHub release): 7 PC checks of which release is picked; on the phone a debug 1.0.0 found a debug 1.0.1 served from the PC (adb reverse), downloaded and checked it, the user allowed installing and confirmed, it updated with queue, settings and sign-ins kept, the file was cleaned up, and the check then said "up to date".
+
+**Releasing a version** (only when the user says "Release"):
+1. Raise `versionName` and `versionCode` in `android/app/build.gradle.kts`; commit.
+2. `gradlew assembleRelease` (JAVA_HOME = jdk-17, ANDROID_HOME set), then `apksigner verify --print-certs` must show the SHA-256 above.
+3. Copy `app/build/outputs/apk/release/app-release.apk` to `YouTubeDownloader-android-<version>.apk`.
+4. `gh release create android-v<version> YouTubeDownloader-android-<version>.apk --latest=false --title "YouTube Downloader for Android <version>" --notes "..."` (`--latest=false` keeps the desktop's release as GitHub's Latest).
+5. Phones with the app find it within a day, or at once with Menu > Check for app updates.
+6. First release only: a phone with a test (debug) build must uninstall it first (different key), which deletes the app's data; install the release APK by hand once. Later releases update in the app.
+
 Testing: the Python core's tests keep running on the PC; the app is tested on the user's phone over USB with adb (no emulator, user's choice 2026-12-21).
 
 ## 5. Decisions for the user

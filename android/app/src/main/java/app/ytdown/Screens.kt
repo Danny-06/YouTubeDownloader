@@ -196,6 +196,7 @@ interface Actions {
     fun setDark(on: Boolean)  // (Menu > Dark mode)
     fun openGuide()  // (Menu > How to use)
     fun openAbout()  // (Menu > About)
+    fun checkAppUpdate()  // (Menu > Check for app updates…)
 }
 
 // ---- small parts ---------------------------------------------------------------------------------------------------
@@ -405,6 +406,8 @@ fun TopBar(act: Actions) {
                 val canUpdate = !MenuState.busy && !MenuState.updating
                 DropdownMenuItem({ Text("Update yt-dlp…", color = if (canUpdate) C.Text else C.Muted) },
                                  { menu = false; act.updateYtdlp() }, enabled = canUpdate)
+                DropdownMenuItem({ Text("Check for app updates…", color = if (!MenuState.updating) C.Text else C.Muted) },
+                                 { menu = false; act.checkAppUpdate() }, enabled = !MenuState.updating)
                 DropdownMenuItem({ Text("About", color = C.Text) }, { menu = false; act.openAbout() })
             }
         }

@@ -61,6 +61,7 @@ def start(data_dir):
         _items.extend(items)
         _touch()
     _load([it for it in items if it.status == "fetching"])
+    clear_app_updates()  # (a downloaded app update was installed, or is offered again)
     return len(items)
 
 
@@ -717,6 +718,153 @@ def ytdlp_download(latest):
         _update_ask("Restart to finish", f"yt-dlp {latest} is downloaded. Restart the app now to use it? The queue "
                     f"is kept.{stops}", "Later", "Restart now", "restart")
     threading.Thread(target=work, name="ytdlp-download", daemon=True).start()
+
+
+# ---- Menu > Check for app updates (Android only: the desktop has no such check) ------------------------------------
+# The Android app's releases are on the same GitHub page as the desktop's, tagged android-v<version>, with the APK
+# as their file. The check reads them (also once a day at start, quietly), offers the newest, downloads it to
+# files/updates (checked against the size and SHA-256 GitHub gives) and Kotlin hands it to Android's installer.
+APP_RELEASES = "https://api.github.com/repos/Danny-06/YouTubeDownloader/releases?per_page=50"
+APP_TAG = "android-v"
+
+
+def _updates_dir():
+    return os.path.join(_files_dir, "updates")
+
+
+def _releases_url():
+    """GitHub, or for tests a local address in files/tests/releases_url (only debug builds can put a file there)."""
+    try:
+        with open(os.path.join(_files_dir, "tests", "releases_url"), encoding="utf-8") as f:
+            return f.read().strip() or APP_RELEASES
+    except OSError:
+        return APP_RELEASES
+
+
+def newest_app_release(releases):
+    """The newest Android release with an APK, from GitHub's release list: (version, apk asset) or None."""
+    from ytdown import ytdlp_loader as L
+
+    best = None
+    for r in releases if isinstance(releases, list) else []:
+        tag = str(r.get("tag_name") or "")
+        if r.get("draft") or r.get("prerelease") or not tag.startswith(APP_TAG):
+            continue
+        apk = next((a for a in r.get("assets") or [] if str(a.get("name", "")).endswith(".apk")), None)
+        version = tag[len(APP_TAG):]
+        if apk and (best is None or L.version_key(version) > L.version_key(best[0])):
+            best = (version, apk)
+    return best
+
+
+def clear_app_updates():
+    """At start: a downloaded APK isn't needed anymore (installed, or Later: the check offers it again)."""
+    import shutil
+
+    if _files_dir:
+        shutil.rmtree(_updates_dir(), ignore_errors=True)
+
+
+def check_app_update(current, quiet=False):
+    """Check for app updates…: ask GitHub for a newer Android release than `current` (the app's versionName).
+    quiet (the daily check at start): say nothing when there's none or the check fails."""
+    from ytdown import ytdlp_loader as L
+
+    with _lock:
+        if _update["busy"]:
+            return
+        _update["busy"] = True
+        _touch_quiet()
+    if not quiet:
+        log("info", "Checking for a newer version of the app…", f"installed: {current}")
+
+    def work():
+        try:
+            req = urllib.request.Request(_releases_url(), headers={"User-Agent": "YouTubeDownloader-app",
+                                                                   "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                found = newest_app_release(json.load(r))
+        except Exception as ex:
+            if not quiet:
+                log("error", "Couldn't check for updates", str(ex))
+            return
+        finally:
+            with _lock:
+                _update["busy"] = False
+                _touch_quiet()
+        if found and L.version_key(found[0]) > L.version_key(current):
+            version, apk = found
+            _app_update["apk"] = apk
+            log("info", f"YouTube Downloader {version} is available", f"installed: {current}")
+            mb = (apk.get("size") or 0) / 1e6
+            _update_ask("Update the app?", f"Version {version} is available (you have {current}). It's downloaded from "
+                        f"the app's releases on GitHub ({mb:.0f} MB) and Android asks you to confirm the update. The "
+                        "queue, settings and sign-ins are kept.", "Not now", "Update", f"app:{version}")
+        elif not quiet:
+            log("ok", "The app is up to date", current)
+            _update_ask("The app is up to date", f"You have the newest version ({current}).", "", "OK")
+    threading.Thread(target=work, name="app-check", daemon=True).start()
+
+
+_app_update = {"apk": None}
+
+
+def download_app_update(version):
+    """The Update answer: download the APK, checked against GitHub's size and SHA-256; then the question that
+    hands it to Android's installer."""
+    import hashlib
+
+    apk = _app_update["apk"]
+    with _lock:
+        if _update["busy"] or not apk:
+            return
+        _update["busy"] = True
+        _touch_quiet()
+    os.makedirs(_updates_dir(), exist_ok=True)
+    target = os.path.join(_updates_dir(), f"YouTubeDownloader-{version}.apk")
+    log("info", f"Downloading YouTube Downloader {version}…")
+
+    def work():
+        tmp = target + ".part"
+        try:
+            req = urllib.request.Request(apk["browser_download_url"], headers={"User-Agent": "YouTubeDownloader-app"})
+            h, got, last = hashlib.sha256(), 0, 0.0
+            total = int(apk.get("size") or 0)
+            with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
+                while True:
+                    chunk = r.read(256 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    h.update(chunk)
+                    got += len(chunk)
+                    if total and got / total - last >= 0.25:
+                        last = got / total
+                        log("info", f"Downloading YouTube Downloader… {last * 100:.0f}%")
+            digest = str(apk.get("digest") or "")
+            if total and got != total:
+                raise RuntimeError(f"the download stopped early ({got} of {total} bytes)")
+            if digest.startswith("sha256:") and digest[7:].lower() != h.hexdigest():
+                raise RuntimeError("the download didn't match its checksum, so it wasn't used")
+            os.replace(tmp, target)
+        except Exception as ex:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            log("error", "App update failed", str(ex))
+            return
+        finally:
+            with _lock:
+                _update["busy"] = False
+                _touch_quiet()
+        log("ok", f"YouTube Downloader {version} is downloaded", "Android asks to confirm the update")
+        stops = (" The video being downloaded now stops: Download all continues it after the update."
+                 if _downloading() else "")
+        _update_ask("Install the update?", f"YouTube Downloader {version} is downloaded. Android asks you to confirm "
+                    f"it; the app closes while it updates. The queue, settings and sign-ins are kept.{stops}", "Later",
+                    "Install", f"install:{target}")
+    threading.Thread(target=work, name="app-download", daemon=True).start()
 
 
 def before_restart(wait=10.0):

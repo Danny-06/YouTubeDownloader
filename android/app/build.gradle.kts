@@ -1,5 +1,6 @@
 import java.net.URI
 import java.security.MessageDigest
+import java.util.Properties
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
@@ -27,12 +28,29 @@ android {
         applicationId = "app.ytdown"
         minSdk = 26
         targetSdk = 35
+        // the Android app's own version (the desktop's is ytdown/version.py); releases are tagged android-v<this>,
+        // and the app's update check compares it. versionCode goes up by one with each release
         versionCode = 1
-        versionName = "0.0.1"
+        versionName = "1.0.0"
         ndk { abiFilters += listOf("arm64-v8a") }  // 64-bit ARM phones only (the plan)
     }
+    // The release key lives outside the repo (..\YouTubeDownloader-signing, see its README.txt): every release must
+    // be signed with it, or phones refuse it as an update. Without the folder, release builds stay unsigned.
+    val keyProps = File(repo.parentFile, "YouTubeDownloader-signing/keystore.properties")
+    signingConfigs {
+        if (keyProps.isFile) create("release") {
+            val p = Properties().apply { keyProps.inputStream().use { load(it) } }
+            storeFile = File(keyProps.parentFile, p.getProperty("storeFile"))
+            storePassword = p.getProperty("storePassword")
+            keyAlias = p.getProperty("keyAlias")
+            keyPassword = p.getProperty("keyPassword")
+        }
+    }
     buildTypes {
-        release { isMinifyEnabled = false }
+        release {
+            isMinifyEnabled = false  // (Chaquopy and the Python side call Kotlin by name: no shrinking)
+            if (keyProps.isFile) signingConfig = signingConfigs.getByName("release")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

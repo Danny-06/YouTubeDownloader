@@ -114,9 +114,16 @@ class MainActivity : ComponentActivity(), Actions {
             if (phone == null) starting.value = "Couldn't start: ${Core.startError}"
             handle(intent)
         }
+        dailyAppCheck()
     }
 
-    override fun onResume() { super.onResume(); visible = true }
+    override fun onResume() {
+        super.onResume()
+        visible = true
+        // back from Android's "Install unknown apps" setting: install the update waiting for it, if now allowed
+        val waiting = installWaiting
+        if (waiting != null && canInstall()) { installWaiting = null; installApk(waiting) }
+    }
     override fun onPause() { super.onPause(); visible = false }
 
     override fun onNewIntent(intent: Intent) {
@@ -547,6 +554,48 @@ class MainActivity : ComponentActivity(), Actions {
             when {
                 action.startsWith("download:") -> call("ytdlp_download", action.removePrefix("download:"))
                 action == "restart" -> restartApp()
+                action.startsWith("app:") -> call("download_app_update", action.removePrefix("app:"))
+                action.startsWith("install:") -> installApk(action.removePrefix("install:"))
+            }
+        }
+    }
+
+    // ---- Menu > Check for app updates (phone.py check_app_update: GitHub's android-v releases) ----
+    private val appVersion get() = packageManager.getPackageInfo(packageName, 0).versionName ?: "0"
+    @Volatile private var installWaiting: String? = null  // an update waiting for "Install unknown apps"
+
+    override fun checkAppUpdate() = call("check_app_update", appVersion, false)
+
+    /** Once a day at start, quietly: only a newer version says anything. */
+    private fun dailyAppCheck() {
+        val prefs = getSharedPreferences("ui", MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong("app_checked", 0) < 24 * 3600 * 1000L) return
+        prefs.edit().putLong("app_checked", now).apply()
+        call("check_app_update", appVersion, true)
+    }
+
+    private fun canInstall() = packageManager.canRequestPackageInstalls()
+
+    /** Hands the downloaded APK to Android's installer (it asks to confirm; Android checks it's signed with the
+     *  app's key). The first time, Android must allow this app to install apps: its setting opens, and the update
+     *  goes on when the user comes back with it on. */
+    private fun installApk(path: String) {
+        if (!canInstall()) {
+            installWaiting = path
+            question.value = Question("Allow app updates", "Android asks once to let YouTube Downloader install its " +
+                "own updates. In the next screen, turn on Allow from this source, then come back: the update goes on.",
+                "Not now", "Open settings", "primary") {
+                startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                     android.net.Uri.parse("package:$packageName")))
+            }
+            return
+        }
+        call("before_restart") {  // (a running download stops as Cancel stops it; the queue is saved)
+            runOnUiThread {
+                val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", java.io.File(path))
+                startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                                  .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         }
     }
