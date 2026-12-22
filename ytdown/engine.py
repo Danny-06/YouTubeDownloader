@@ -520,9 +520,19 @@ def site_qualities(site):
     return s.steps if s else sites.VIDEO_STEPS
 
 
+# TNAFlix / EMPFlix pages in another language: tnaflix.com/es/<category>/<name>/video123. yt-dlp's readers only know
+# tnaflix.com/<category>/<name>/video123; the language folder sent it to its generic reader, which took the page's
+# <video> tags: the title got a " (1)" ("Rondo Duo - Fortissimo at Dawn (1)"), with no qualities or length (user,
+# 2026-12-22, on the phone).
+_LANGUAGE_FOLDER = re.compile(r"^(https?://(?:www\.)?(?:tnaflix|empflix)\.com)/[a-z]{2}(?:-[a-z]{2,4})?(/[^/]+/[^/]+/video\d+)",
+                              re.IGNORECASE)
+
+
 def social_url(url):
     """An X or Instagram post's own link: mirrors and mobile hosts to the site itself, without tracking parts
-    (?s=20&t=…, ?igsh=…), so the same post pasted twice is the same link."""
+    (?s=20&t=…, ?igsh=…), so the same post pasted twice is the same link. Spotify links to the plain track /
+    album / playlist; TNAFlix / EMPFlix links lose a language folder (_LANGUAGE_FOLDER)."""
+    url = _LANGUAGE_FOLDER.sub(r"\1\2", url.strip()) if isinstance(url, str) else url
     site = site_of(url)
     if site == "spotify":  # (open.spotify.com/intl-de/track/…?si=…, spotify:track:… -> open.spotify.com/track/…)
         return spotify.canonical(url)

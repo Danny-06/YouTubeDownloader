@@ -100,6 +100,14 @@ def links():
        "https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8", "social_url spotify")
     eq(E.social_url("spotify:album:2noRn2Aes5aoNVsU6iWThc"), "https://open.spotify.com/album/2noRn2Aes5aoNVsU6iWThc",
        "social_url spotify uri")
+    # a TNAFlix / EMPFlix page in another language: yt-dlp's reader needs it without the language folder
+    eq(E.social_url("https://www.tnaflix.com/es/amateur-porn/Rondo-Duo-Fortissimo-at-Dawn/video9498917"),
+       "https://www.tnaflix.com/amateur-porn/Rondo-Duo-Fortissimo-at-Dawn/video9498917", "social_url tnaflix language")
+    eq(E.social_url("https://www.empflix.com/pt-br/amateur/Some-Name/video123"),
+       "https://www.empflix.com/amateur/Some-Name/video123", "social_url empflix language")
+    eq(E.social_url("https://www.tnaflix.com/amateur-porn/Name/video1"), "https://www.tnaflix.com/amateur-porn/Name/video1",
+       "social_url tnaflix as it is")
+    eq(E.social_url("https://www.tnaflix.com/es/"), "https://www.tnaflix.com/es/", "social_url tnaflix home page")
     eq(len({E._read_key(u) for u in ("https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8",
                                      "https://open.spotify.com/intl-fr/track/4PTG3Z6ehGkBFwjybzWkR8?si=1",
                                      "spotify:track:4PTG3Z6ehGkBFwjybzWkR8")}), 1, "spotify read keys")
