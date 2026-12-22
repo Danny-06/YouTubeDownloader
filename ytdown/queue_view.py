@@ -12,7 +12,6 @@ import subprocess
 import time
 import tkinter as tk
 import tkinter.font as tkfont
-import uuid
 import webbrowser
 from collections import OrderedDict
 
@@ -23,6 +22,7 @@ from . import engine as E
 from . import theme as T
 from .subtitles import subtitles_toggle
 from .widgets import PopupMenu, draw_icon, place_cursor, site_badge
+from .item import Item  # noqa: F401  (moved there: the Android app shares it)
 
 THUMB = (128, 72)
 NAME_MIN = 150  # narrowest name field before the card's buttons show just their icons
@@ -42,64 +42,6 @@ def _round_rect(c, x0, y0, x1, y1, r, **kw):
     pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1,
            x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
     return c.create_polygon(pts, smooth=True, **kw)
-
-
-class Item:
-    def __init__(self, url, title="", channel="", duration=0, video_id=""):
-        self.uid = uuid.uuid4().hex[:12]  # also names its work folder, so it must stay unique between runs
-        self.url, self.title, self.channel, self.duration, self.video_id = url, title, channel, duration, video_id
-        self.info = None
-        self.settings = None
-        self.filename = E.safe_filename(title) if title else ""
-        self.status = "fetching"
-        self.error = ""
-        self.path = None
-        self.frac = 0.0  # progress 0..1
-        self.detail = ""  # progress / result text shown on the info line
-        self.pill_text = None
-        self.name_problems = []  # why the saved name will differ from what's typed (see names.plan)
-        self.final_name = ""  # name.ext it will really be saved as
-        self.reviewing = False  # part of the "name problems" view the user asked to fix by hand
-        self.cut = None  # engine.Cut: keep only part of the video
-        self.work_outdir = ""  # the save folder its download started in (where its partial download is kept)
-        self.stream = None  # (an imported row: its stream link's key and Referer, see queue_store.from_dict)
-        self.card = None  # a CardHandle while the item is on screen
-        self.name_undo = []  # earlier names, for Ctrl+Z in the name field
-        self.name_redo = []
-
-    @property
-    def thumb_url(self):
-        if self.settings is not None and self.settings.thumb:
-            return self.settings.thumb
-        if self.info is not None and self.info.thumb_url:
-            return self.info.thumb_url
-        if self.video_id and E.site_of(self.url) == "youtube":
-            return f"https://i.ytimg.com/vi/{self.video_id}/mqdefault.jpg"
-        return None
-
-    def base_meta(self):
-        if self.status in ("unavailable", "blocked"):
-            return self.error
-        if self.info is None:
-            return "Fetching video info…"
-        meta = " · ".join(x for x in (self.info.channel, E.fmt_duration(self.info.duration)) if x)
-        if len(self.info.audio_tracks) > 1:
-            meta += f" · {len(self.info.audio_tracks)} audio languages"
-        if self.info.subtitles:
-            k = len(self.info.subtitles)
-            meta += f" · subtitles in {k} language{'s' if k != 1 else ''}"
-        n = self.info.chapters
-        if n:
-            meta += f" · {n} chapter{'s' if n != 1 else ''}"
-        elif n == 0 and self.settings is not None and self.settings.mode == E.CHAPTERS_ONLY:
-            meta += " · no chapters"
-        if self.cut is not None:
-            meta += f" · ✂ {self.cut.describe()}"
-        if self.settings is not None and self.settings.thumb:
-            meta += " · custom thumbnail"
-            if not E.holds_thumb(self.settings):
-                meta += f" ({self.settings.audio_format if self.settings.mode == 'Audio only' else 'WebM'} can't hold it)"
-        return meta
 
 
 class CardHandle:

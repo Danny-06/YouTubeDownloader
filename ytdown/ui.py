@@ -27,6 +27,7 @@ from .stream_dialog import StreamDialog
 from .playlist import PlaylistDialog
 from .subtitles import SubtitlesDialog, defaults_subtitles_label, subtitle_files
 from .queue_store import PENDING, STOPPED, STOPPED_PROCESSING, QueueStore, dumps, from_dict, read_rows, to_dict
+from .item import fit_site, pick_quality, trim_link
 from .queue_view import EDITABLE, Item, VirtualQueue, can_embed_chapters, chapters_menu, ellipsize
 from .widgets import (ChoiceDialog, Dropdown, MenuBar, PopupMenu, ThumbLoader, arrows_leave_selection, button, center_on, dark_titlebar, frozen, grab_free_while_minimized, keep_on_screen,
                       center_screen, click_anywhere, fit_screen, icon, prepare_dialog, req_height, set_window_icon, show_dialog,
@@ -140,38 +141,9 @@ def settings_from(s):
             "log_height": number("log_height", 118, 40, 2000)}
 
 
-def trim_link(url):
-    """A link as written in a sentence loses the punctuation after it: "…watch?v=abc," / "(…watch?v=abc)" /
-    "<…>". A closing bracket that the link itself opened stays."""
-    while url and url[-1] in ".,;:!?'\">»”’":
-        url = url[:-1]
-    while url and url[-1] in ")]}" and url.count(url[-1]) > url.count({")": "(", "]": "[", "}": "{"}[url[-1]]):
-        url = url[:-1]
-        while url and url[-1] in ".,;:!?'\"":
-            url = url[:-1]
-    return url
-
-
 def default_download_dir():
     d = os.path.join(os.path.expanduser("~"), "Downloads")
     return d if os.path.isdir(d) else os.path.expanduser("~")
-
-
-def fit_site(it):
-    """A mode the site has: posts have no chapters (Chapters only from the defaults becomes Video + audio),
-    SoundCloud has only sound (Audio only). X GIFs have no sound: always Video only."""
-    if it.info is not None and it.info.gif:
-        it.settings.mode = "Video only"
-    else:
-        it.settings.mode = E.fit_mode(E.site_of(it.url), it.settings.mode)
-
-
-def pick_quality(default, heights):
-    if default == "Best" or not heights:
-        return "Best"
-    d = int(default.rstrip("p"))
-    fits = [h for h in heights if h <= d]
-    return f"{fits[0]}p" if fits else f"{heights[-1]}p"
 
 
 class NameDialog(ctk.CTkToplevel):

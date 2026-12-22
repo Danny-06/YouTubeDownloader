@@ -1,0 +1,565 @@
+package app.ytdown
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.json.JSONObject
+
+/** The desktop app's colours (ytdown/theme.py, dark). */
+object C {
+    val Bg = Color(0xFF141519)
+    val Surface = Color(0xFF1D1E23)
+    val Field = Color(0xFF272930)
+    val Border = Color(0xFF2B2D34)
+    val BorderStrong = Color(0xFF3A3D45)
+    val Text = Color(0xFFECECF1)
+    val Muted = Color(0xFF989AA4)
+    val Faint = Color(0xFF5B5E67)
+    val Accent = Color(0xFF5865F2)
+    val AccentText = Color(0xFF99A1FF)
+    val Success = Color(0xFF4CC38A)
+    val Warn = Color(0xFFE5AD3C)
+    val Error = Color(0xFFF26B6B)
+    val AccentBg = Color(0xFF262B4D)
+    val SuccessBg = Color(0xFF1A3024)
+    val WarnBg = Color(0xFF352A17)
+    val ErrorBg = Color(0xFF3B1F21)
+    val NeutralBg = Color(0xFF2A2C33)
+}
+
+/** status -> (label, text colour, background), as ytdown/theme.STATUS. */
+val STATUS = mapOf(
+    "fetching" to Triple("Fetching info", C.Muted, C.NeutralBg),
+    "ready" to Triple("Ready", C.Muted, C.NeutralBg),
+    "queued" to Triple("Queued", C.AccentText, C.AccentBg),
+    "downloading" to Triple("Downloading", C.AccentText, C.AccentBg),
+    "processing" to Triple("Processing", C.AccentText, C.AccentBg),
+    "done" to Triple("Done", C.Success, C.SuccessBg),
+    "failed" to Triple("Failed", C.Error, C.ErrorBg),
+    "blocked" to Triple("Not loaded", C.Warn, C.WarnBg),
+    "unavailable" to Triple("Unavailable", C.Error, C.ErrorBg),
+    "cancelled" to Triple("Cancelled", C.Warn, C.WarnBg),
+)
+
+class Card(j: JSONObject) {
+    val uid: String = j.getString("uid")
+    val url: String = j.getString("url")
+    val site: String = j.getString("site")
+    val title: String = j.getString("title")
+    val meta: String = j.getString("meta")
+    val status: String = j.getString("status")
+    val pill: String = j.getString("pill")
+    val detail: String = j.getString("detail")
+    val error: String = j.getString("error")
+    val frac: Double = j.getDouble("frac")
+    val line: String = j.getString("line")
+    val thumb: String = j.getString("thumb")
+    val mode: String = j.getString("mode")
+    val uri: String = j.optString("uri")
+    val mime: String = j.optString("mime")
+}
+
+class Screen(j: JSONObject) {
+    val version = j.getInt("version")
+    val cards = j.getJSONArray("cards").let { a -> List(a.length()) { Card(a.getJSONObject(it)) } }
+    val summary: String = j.getString("summary")
+    val startable = j.getInt("startable")
+    val busy = j.getBoolean("busy")
+    val log = j.getJSONArray("log").let { a -> List(a.length()) { a.getJSONArray(it) } }
+}
+
+/** What the screens ask the app to do. */
+interface Actions {
+    fun add(text: String)
+    fun paste(): String
+    fun downloadOne(uid: String)
+    fun downloadAll()
+    fun cancel()
+    fun remove(uid: String)
+    fun clearFinished()
+    fun removeAll()
+    fun open(card: Card)
+    fun showFolder(card: Card)
+    fun openDefaults()
+    fun clearLog()
+    fun copyLog(text: String)
+    fun retryFailed()
+}
+
+// ---- small parts ---------------------------------------------------------------------------------------------------
+@Composable
+fun Btn(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, kind: String = "secondary",
+        enabled: Boolean = true, height: Dp = 48.dp, icon: Ico? = null) {
+    // (the design's sizes: 48 high 15 sp with 16 dp sides, 36 high 14 sp with 12; text buttons 13 sp with 10)
+    val small = height < 48.dp
+    val fontSize = if (kind == "ghost") 13.sp else if (small) 14.sp else 15.sp
+    val side = if (kind == "ghost") 10.dp else if (small) 12.dp else 16.dp
+    val (bg, fg) = when (kind) {
+        "primary" -> if (enabled) C.Accent to Color.White else C.AccentBg to C.AccentText
+        "danger" -> if (enabled) C.ErrorBg to C.Error else Color.Transparent to C.Faint
+        "ghost" -> Color.Transparent to (if (enabled) C.Muted else C.Faint)
+        else -> C.Field to (if (enabled) C.Text else C.Faint)
+    }
+    Row(modifier.height(height).clip(RoundedCornerShape(10.dp)).background(bg)
+            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = side),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        if (icon != null) {
+            Icon(icon, fg, 16.dp)
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(text, color = fg, fontSize = fontSize, fontWeight = if (kind == "primary") FontWeight.Medium else null,
+             maxLines = 1, softWrap = false)
+    }
+}
+
+@Composable
+fun IconBtn(icon: Ico, onClick: () -> Unit, size: Dp = 40.dp, tint: Color = C.Text, bg: Color = C.Field) {
+    Box(Modifier.size(size).clip(RoundedCornerShape(10.dp)).background(bg).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center) { Icon(icon, tint, size * 0.45f) }
+}
+
+@Composable
+fun Pill(status: String, text: String) {
+    val (label, fg, bg) = STATUS[status] ?: Triple(status, C.Muted, C.NeutralBg)
+    Text(text.ifEmpty { label }, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+         modifier = Modifier.clip(RoundedCornerShape(50)).background(bg).padding(horizontal = 9.dp, vertical = 3.dp))
+}
+
+/** The site's tile on the thumbnail (the desktop's site badges, simplified). */
+@Composable
+fun SiteBadge(site: String) {
+    val (bg, glyph) = when (site) {
+        "youtube" -> Color(0xFFFF0033) to "▶"
+        "spotify" -> Color(0xFF1ED760) to "♫"
+        "soundcloud" -> Color(0xFFFF5500) to "☁"
+        "instagram" -> Color(0xFFE1306C) to "◎"
+        "x" -> Color.Black to "X"
+        "tiktok" -> Color.Black to "♪"
+        "facebook" -> Color(0xFF1877F2) to "f"
+        "twitch" -> Color(0xFF9146FF) to "▮"
+        else -> C.NeutralBg to "•"
+    }
+    Box(Modifier.size(20.dp).clip(RoundedCornerShape(5.dp)).background(bg), contentAlignment = Alignment.Center) {
+        Text(glyph, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+fun Thumbnail(card: Card) {
+    Box(Modifier.width(100.dp).height(56.dp).clip(RoundedCornerShape(8.dp)).background(C.NeutralBg)) {
+        Thumbs.ready[card.thumb]  // (redraws when the picture arrives)
+        val bmp = Thumbs.get(card.thumb)
+        if (bmp != null) {
+            Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+        Box(Modifier.padding(5.dp)) { SiteBadge(card.site) }
+        Row(Modifier.align(Alignment.BottomStart).padding(5.dp).clip(RoundedCornerShape(5.dp))
+                .background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 4.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            if (card.mode != "Audio only") Icon(Ico.Film, Color.White, 12.dp)
+            if (card.mode != "Video only") Icon(Ico.Note, Color.White, 12.dp)
+        }
+    }
+}
+
+// ---- main screen ---------------------------------------------------------------------------------------------------
+@Composable
+fun MainScreen(screen: Screen?, starting: String?, act: Actions) {
+    var activity by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().background(C.Bg)) {
+        TopBar(act)
+        LinkRow(act)
+        if (screen == null) {
+            Text(starting ?: "Starting…", color = C.Muted, fontSize = 14.sp, modifier = Modifier.padding(20.dp))
+            return@Column
+        }
+        Row(Modifier.fillMaxWidth().height(44.dp).padding(start = 16.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("Queue", color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            val n = screen.cards.size
+            Text("$n video${if (n == 1) "" else "s"}", color = C.Muted, fontSize = 13.sp, maxLines = 1,
+                 softWrap = false, modifier = Modifier.padding(start = 8.dp).weight(1f))
+            Btn("Clear finished", act::clearFinished, kind = "ghost", height = 36.dp)
+            Btn("Remove all", act::removeAll, kind = "ghost", height = 36.dp)
+        }
+        Box(Modifier.weight(1f)) {
+            if (screen.cards.isEmpty()) {
+                Text("Paste a link above, or share one from the YouTube, Spotify or TikTok app.", color = C.Muted,
+                     fontSize = 14.sp, modifier = Modifier.padding(24.dp))
+            }
+            LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(screen.cards, key = { it.uid }) { CardView(it, act) }
+            }
+        }
+        BottomBar(screen, activity, { activity = !activity }, act)
+    }
+}
+
+@Composable
+fun TopBar(act: Actions) {
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 16.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Image(painterResource(R.mipmap.ic_launcher), null, Modifier.size(28.dp))
+        Text("YouTube Downloader", color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Medium,
+             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 10.dp).weight(1f))
+        Btn("Defaults", act::openDefaults, height = 36.dp)
+        Box {
+            Box(Modifier.size(40.dp, 48.dp).clickable { menu = true }, contentAlignment = Alignment.Center) {
+                Icon(Ico.More, C.Text, 20.dp)
+            }
+            DropdownMenu(menu, { menu = false }, Modifier.background(C.Surface)) {
+                DropdownMenuItem({ Text("Retry failed", color = C.Text) }, { menu = false; act.retryFailed() })
+                DropdownMenuItem({ Text("Clear finished", color = C.Text) }, { menu = false; act.clearFinished() })
+            }
+        }
+    }
+}
+
+@Composable
+fun LinkRow(act: Actions) {
+    var text by remember { mutableStateOf("") }
+    fun add() {
+        if (text.isNotBlank()) {
+            act.add(text)
+            text = ""
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(14.dp)).background(C.Surface)
+            .padding(8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(10.dp)).background(C.Field)
+                .padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
+            if (text.isEmpty()) Text("Paste a link", color = C.Muted, fontSize = 15.sp)
+            BasicTextField(text, { text = it }, singleLine = true, cursorBrush = SolidColor(C.Accent),
+                textStyle = TextStyle(color = C.Text, fontSize = 15.sp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { add() }), modifier = Modifier.fillMaxWidth())
+        }
+        Btn("Paste", { act.paste().takeIf { it.isNotBlank() }?.let { act.add(it) } })
+        Btn("Add", { add() }, kind = "primary")
+    }
+}
+
+@Composable
+fun CardView(card: Card, act: Actions) {
+    var menu by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.Surface)
+            .border(1.dp, C.Border, RoundedCornerShape(12.dp)).padding(10.dp)) {
+        Row {
+            Thumbnail(card)
+            Column(Modifier.padding(start = 10.dp).weight(1f)) {
+                Text(card.title, color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 2,
+                     overflow = TextOverflow.Ellipsis, lineHeight = 19.sp)
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(card.meta, color = C.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                         modifier = Modifier.weight(1f))
+                    Pill(card.status, card.pill)
+                }
+            }
+            Box {
+                Box(Modifier.size(28.dp, 40.dp).clickable { menu = true }, contentAlignment = Alignment.Center) {
+                    Icon(Ico.More, C.Muted, 16.dp)
+                }
+                DropdownMenu(menu, { menu = false }, Modifier.background(C.Surface)) {
+                    DropdownMenuItem({ Text("Remove", color = C.Error) }, { menu = false; act.remove(card.uid) })
+                }
+            }
+        }
+        if (card.error.isNotEmpty() && card.status in setOf("failed", "unavailable", "blocked")) {
+            Row(Modifier.padding(top = 8.dp)) {
+                Icon(Ico.Warn, if (card.status == "blocked") C.Warn else C.Error, 15.dp,
+                     Modifier.padding(top = 2.dp))
+                Text(card.error, color = if (card.status == "blocked") C.Warn else C.Error, fontSize = 13.sp,
+                     maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 6.dp))
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        when (card.status) {
+            "downloading", "processing" -> {
+                Text(card.detail, color = C.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(6.dp))
+                Bar(if (card.status == "processing" && card.frac == 0.0) 1f else card.frac.toFloat(), C.Accent)
+            }
+            "done" -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(card.detail, color = C.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                         modifier = Modifier.weight(1f))
+                    IconBtn(Ico.Play, { act.open(card) })
+                    IconBtn(Ico.Folder, { act.showFolder(card) })
+                }
+                Spacer(Modifier.height(6.dp))
+                Bar(1f, C.Success)
+            }
+            else -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp)).background(C.Field)
+                        .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(card.line, color = C.Text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                         modifier = Modifier.weight(1f))
+                }
+                when (card.status) {
+                    "ready" -> IconBtn(Ico.Download, { act.downloadOne(card.uid) })
+                    "failed", "cancelled", "blocked", "unavailable" -> IconBtn(Ico.Retry, { act.downloadOne(card.uid) })
+                    else -> {}
+                }
+            }
+        }
+        // ready: e.g. YouTube's bot check (wait, then again); cancelled: "Continues where it stopped."
+        if (card.status in setOf("ready", "cancelled") && card.detail.isNotEmpty()) {
+            Text(card.detail, color = if (card.status == "ready") C.Warn else C.Muted, fontSize = 13.sp, maxLines = 2,
+                 modifier = Modifier.padding(top = 6.dp))
+        }
+    }
+}
+
+@Composable
+fun Bar(frac: Float, color: Color) {
+    Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(C.NeutralBg)) {
+        Box(Modifier.fillMaxWidth(frac.coerceIn(0f, 1f)).height(4.dp).background(color))
+    }
+}
+
+@Composable
+fun BottomBar(screen: Screen, activity: Boolean, toggle: () -> Unit, act: Actions) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)).background(C.Surface)
+            .padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Box(Modifier.align(Alignment.CenterHorizontally).width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp))
+                .background(C.BorderStrong))
+        Row(Modifier.fillMaxWidth().clickable(onClick = toggle).padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(screen.summary, color = C.Muted, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Icon(if (activity) Ico.ChevDown else Ico.ChevUp, C.Muted, 14.dp)
+            Text(" Activity", color = C.Muted, fontSize = 14.sp)
+        }
+        if (activity) ActivityPanel(screen, act)
+        Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (screen.busy) Btn("Downloading…", {}, Modifier.weight(1f), kind = "primary", enabled = false)
+            else Btn(if (screen.startable > 0) "Download all (${screen.startable})" else "Download all",
+                     act::downloadAll, Modifier.weight(1f), kind = "primary", enabled = screen.startable > 0)
+            Btn("Cancel", act::cancel, kind = "danger", enabled = screen.busy)
+        }
+    }
+}
+
+@Composable
+fun ActivityPanel(screen: Screen, act: Actions) {
+    Column(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("${screen.log.size} entries", color = C.Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            Btn("Copy", {
+                act.copyLog(screen.log.joinToString("\n") { "${it.getString(0)}  ${it.getString(2)}  ${it.getString(3)}" })
+            }, kind = "ghost", height = 36.dp)
+            Btn("Clear", act::clearLog, kind = "ghost", height = 36.dp)
+        }
+        LazyColumn(Modifier.clip(RoundedCornerShape(10.dp)).background(C.Bg).padding(10.dp)) {
+            items(screen.log.reversed()) { e ->
+                val dot = when (e.getString(1)) { "ok" -> C.Success; "warn" -> C.Warn; "error" -> C.Error
+                    else -> C.Accent }
+                Row(Modifier.padding(vertical = 5.dp)) {
+                    Text(e.getString(0), color = C.Muted, fontSize = 12.sp)
+                    Box(Modifier.padding(horizontal = 8.dp, vertical = 6.dp).size(6.dp).clip(RoundedCornerShape(3.dp))
+                            .background(dot))
+                    Column {
+                        Text(e.getString(2), color = C.Text, fontSize = 13.sp)
+                        if (e.getString(3).isNotEmpty()) Text(e.getString(3), color = C.Muted, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A question before something that can't be undone (the desktop's ChoiceDialog): [title, text, keep, do it]. */
+class Question(val title: String, val text: String, val keep: String, val go: String, val action: () -> Unit)
+
+@Composable
+fun QuestionDialog(q: Question, close: () -> Unit) {
+    androidx.compose.ui.window.Dialog(onDismissRequest = close) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.Surface)
+                .border(1.dp, C.Border, RoundedCornerShape(16.dp)).padding(20.dp)) {
+            Text(q.title, color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Medium, lineHeight = 22.sp)
+            Text(q.text, color = C.Muted, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 10.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp,
+                Alignment.End)) {
+                Btn(q.keep, close, kind = "ghost", height = 40.dp)
+                Btn(q.go, { close(); q.action() }, kind = "danger", height = 40.dp)
+            }
+        }
+    }
+}
+
+// ---- Defaults ------------------------------------------------------------------------------------------------------
+class DefaultsState(j: JSONObject) {
+    val site: String = j.getString("site")
+    val sites = j.getJSONArray("sites").let { a -> List(a.length()) { a.getJSONArray(it).let { p -> p.getString(0) to p.getString(1) } } }
+    val modes = j.getJSONArray("modes").let { a -> List(a.length()) { a.getString(it) } }
+    val s: JSONObject = j.getJSONObject("settings")
+    val qualities = j.getJSONArray("qualities").let { a -> List(a.length()) { a.getString(it) } }
+    val videoFormats = j.getJSONArray("video_formats").let { a -> List(a.length()) { a.getString(it) } }
+    val audioFormats = j.getJSONArray("audio_formats").let { a -> List(a.length()) { a.getString(it) } }
+    val audioQualities = j.getJSONArray("audio_qualities").let { a -> List(a.length()) { a.getString(it) } }
+    val chapterFormats = j.getJSONArray("chapter_formats").let { a -> List(a.length()) { a.getString(it) } }
+    val lossless = j.getJSONArray("lossless").let { a -> List(a.length()) { a.getString(it) } }
+    val inQueue = j.getInt("in_queue")
+}
+
+@Composable
+fun DefaultsScreen(d: DefaultsState, back: () -> Unit, setSite: (String) -> Unit, set: (String, Any) -> Unit,
+                   apply: () -> Unit) {
+    val s = d.s
+    val mode = s.getString("mode")
+    Column(Modifier.fillMaxSize().background(C.Bg).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(48.dp).clickable(onClick = back), contentAlignment = Alignment.Center) {
+                Icon(Ico.Back, C.Text, 22.dp)
+            }
+            Text("Defaults", color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Label("Defaults for")
+            Dropdown(d.sites.first { it.first == d.site }.second, d.sites.map { it.second }) { k ->
+                setSite(d.sites[k].first)
+            }
+            ModeSwitch(d.modes, mode) { set("mode", it) }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(C.Surface).padding(14.dp),
+                   verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (mode) {
+                    "Chapters only" -> {
+                        Label("Chapters format")
+                        Dropdown(s.getString("chapters_format"), d.chapterFormats) { set("chapters_format", d.chapterFormats[it]) }
+                    }
+                    "Audio only" -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Label("Audio format")
+                            Dropdown(s.getString("audio_format"), d.audioFormats) { set("audio_format", d.audioFormats[it]) }
+                        }
+                        if (s.getString("audio_format") !in d.lossless) Column(Modifier.weight(1f)) {
+                            Label("Quality")
+                            Dropdown(s.getString("audio_quality"), d.audioQualities) { set("audio_quality", d.audioQualities[it]) }
+                        }
+                    }
+                    else -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.weight(0.42f)) {
+                            Label("Max quality")
+                            Dropdown(s.getString("quality"), d.qualities) { set("quality", d.qualities[it]) }
+                        }
+                        Column(Modifier.weight(0.58f)) {
+                            Label("Video format")
+                            Dropdown(s.getString("video_format"), d.videoFormats) { set("video_format", d.videoFormats[it]) }
+                        }
+                    }
+                }
+                if (mode != "Chapters only") {
+                    Row(Modifier.fillMaxWidth().clickable { set("tags", !s.getBoolean("tags")) }.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        CheckBox(s.getBoolean("tags"))
+                        Text("Save video info in the file", color = C.Text, fontSize = 15.sp,
+                             modifier = Modifier.padding(start = 12.dp))
+                    }
+                }
+                val name = d.sites.first { it.first == d.site }.second
+                Btn(if (d.site == "other") "Apply to other sites' videos in queue" else "Apply to $name videos in queue",
+                    apply, Modifier.fillMaxWidth(), enabled = d.inQueue > 0)
+            }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(C.Surface).padding(14.dp)) {
+                Label("Save to")
+                Text(if (mode == "Audio only") "Music/YouTubeDownloader" else "Download/YouTubeDownloader",
+                     color = C.Text, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun Label(text: String) = Text(text, color = C.Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 4.dp))
+
+@Composable
+fun CheckBox(on: Boolean) {
+    Box(Modifier.size(22.dp).clip(RoundedCornerShape(5.dp)).background(if (on) C.Accent else Color.Transparent)
+            .border(1.5.dp, if (on) C.Accent else C.BorderStrong, RoundedCornerShape(5.dp)),
+        contentAlignment = Alignment.Center) { if (on) Icon(Ico.Check, Color.White, 14.dp) }
+}
+
+@Composable
+fun Dropdown(current: String, choices: List<String>, pick: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp)).background(C.Field)
+                .clickable { open = true }.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(current, color = C.Text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                 modifier = Modifier.weight(1f))
+            Icon(Ico.ChevDown, C.Muted, 14.dp)
+        }
+        DropdownMenu(open, { open = false }, Modifier.background(C.Surface)) {
+            choices.forEachIndexed { k, c ->
+                DropdownMenuItem({ Text(c, color = if (c == current) C.AccentText else C.Text) },
+                                 { open = false; pick(k) })
+            }
+        }
+    }
+}
+
+@Composable
+fun ModeSwitch(modes: List<String>, current: String, pick: (String) -> Unit) {
+    val all = listOf("Video + audio", "Video only", "Audio only", "Chapters only")
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(C.Surface).padding(5.dp)) {
+        for (row in all.chunked(2)) Row {
+            for (m in row) {
+                val on = m == current
+                val can = m in modes
+                Box(Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(10.dp))
+                        .background(if (on) C.Accent else Color.Transparent)
+                        .clickable(enabled = can && !on) { pick(m) }, contentAlignment = Alignment.Center) {
+                    Text(m, color = if (on) Color.White else if (can) C.Text else C.Faint, fontSize = 15.sp,
+                         fontWeight = if (on) FontWeight.Medium else null)
+                }
+            }
+        }
+    }
+}

@@ -15,7 +15,7 @@ import re
 import uuid
 
 from . import engine as E
-from .queue_view import Item
+from .item import Item
 
 PENDING = ("fetching", "ready", "queued", "downloading", "processing", "failed", "cancelled", "blocked")
 STOPPED = "Stopped when the app was closed. Continues where it stopped."

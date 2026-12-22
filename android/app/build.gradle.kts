@@ -82,6 +82,7 @@ dependencies {
 val quickjsVersion = "v0.18.0"
 val quickjsSha256 = "2c005c7171424a598d31c53c8dc4a0ae2e4958eb6fbb37908c885a307c78187c"
 val core = listOf("__init__.py", "engine.py", "spotify.py", "sites.py", "extractors.py", "names.py", "selfrepair.py",
+                  "item.py", "queue_store.py",
                   "version.py")
 
 val prepareShared by tasks.registering {
