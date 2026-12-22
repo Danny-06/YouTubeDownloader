@@ -15,19 +15,20 @@ object Saver {
 
     class Saved(val where: String, val uri: Uri, val size: Long)
 
-    fun publish(context: Context, file: File, mime: String, audio: Boolean): Saved {
+    /** name: what it's called there (default: the file's own name). */
+    fun publish(context: Context, file: File, mime: String, audio: Boolean, name: String = file.name): Saved {
         val size = file.length()
         val base = if (audio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_DOWNLOADS
         if (Build.VERSION.SDK_INT < 29) {  // (Android 8 and 9: the app's own folder, no permission needed)
             val dir = File(context.getExternalFilesDir(null), FOLDER).apply { mkdirs() }
-            val out = File(dir, file.name)
+            val out = File(dir, name)
             file.copyTo(out, overwrite = true)
             file.delete()
             return Saved(out.path, Uri.fromFile(out), size)
         }
         val resolver = context.contentResolver
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
             put(MediaStore.MediaColumns.RELATIVE_PATH, "$base/$FOLDER")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
@@ -46,9 +47,9 @@ object Saver {
         }
         file.delete()
         // (a file of that name was there already: Android gave this one a name of its own, "Name (1).mp4")
-        val name = resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use {
+        val given = resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
-        } ?: file.name
-        return Saved("$base/$FOLDER/$name", uri, size)
+        } ?: name
+        return Saved("$base/$FOLDER/$given", uri, size)
     }
 }

@@ -45,6 +45,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,6 +114,9 @@ class Screen(j: JSONObject) {
     val startable = j.getInt("startable")
     val busy = j.getBoolean("busy")
     val log = j.getJSONArray("log").let { a -> List(a.length()) { a.getJSONArray(it) } }
+    val reading = j.optInt("reading")  // playlists being read
+    val ask: String = j.optString("ask")  // a video link with a playlist in it: asked about
+    val picker: String = j.optString("picker")  // a read playlist waiting in Choose videos
 }
 
 /** What the screens ask the app to do. */
@@ -126,6 +132,7 @@ interface Actions {
     fun open(card: Card)
     fun showFolder(card: Card)
     fun openDefaults()
+    fun openSheet(uid: String)
     fun clearLog()
     fun copyLog(text: String)
     fun retryFailed()
@@ -134,14 +141,16 @@ interface Actions {
 // ---- small parts ---------------------------------------------------------------------------------------------------
 @Composable
 fun Btn(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, kind: String = "secondary",
-        enabled: Boolean = true, height: Dp = 48.dp, icon: Ico? = null) {
-    // (the design's sizes: 48 high 15 sp with 16 dp sides, 36 high 14 sp with 12; text buttons 13 sp with 10)
+        enabled: Boolean = true, height: Dp = 48.dp, icon: Ico? = null, sides: Dp? = null) {
+    // (the design's sizes: 48 high 15 sp with 16 dp sides, 36 high 14 sp with 12; text buttons 13 sp with 10;
+    // sides: narrower for a row that must fit three, as the video sheet's)
     val small = height < 48.dp
     val fontSize = if (kind == "ghost") 13.sp else if (small) 14.sp else 15.sp
-    val side = if (kind == "ghost") 10.dp else if (small) 12.dp else 16.dp
+    val side = sides ?: if (kind == "ghost") 10.dp else if (small) 12.dp else 16.dp
     val (bg, fg) = when (kind) {
         "primary" -> if (enabled) C.Accent to Color.White else C.AccentBg to C.AccentText
         "danger" -> if (enabled) C.ErrorBg to C.Error else Color.Transparent to C.Faint
+        "red" -> C.Field to (if (enabled) C.Error else C.Faint)  // (the design's .btn.red: Remove)
         "ghost" -> Color.Transparent to (if (enabled) C.Muted else C.Faint)
         else -> C.Field to (if (enabled) C.Text else C.Faint)
     }
@@ -150,7 +159,7 @@ fun Btn(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, kind: 
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
         if (icon != null) {
             Icon(icon, fg, 16.dp)
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(if (sides != null) 6.dp else 8.dp))
         }
         Text(text, color = fg, fontSize = fontSize, fontWeight = if (kind == "primary") FontWeight.Medium else null,
              maxLines = 1, softWrap = false)
@@ -190,19 +199,26 @@ fun SiteBadge(site: String) {
 }
 
 @Composable
-fun Thumbnail(card: Card) {
-    Box(Modifier.width(100.dp).height(56.dp).clip(RoundedCornerShape(8.dp)).background(C.NeutralBg)) {
-        Thumbs.ready[card.thumb]  // (redraws when the picture arrives)
-        val bmp = Thumbs.get(card.thumb)
+fun Thumbnail(card: Card) = ThumbBox(card.thumb, card.site, card.mode)
+
+/** A card's picture: the thumbnail, the site's tile and what it saves (film / note). */
+@Composable
+fun ThumbBox(thumb: String, site: String, mode: String, width: Dp = 100.dp) {
+    Box(Modifier.width(width).height(width * 0.56f).clip(RoundedCornerShape(8.dp)).background(C.NeutralBg)) {
+        Thumbs.ready[thumb]  // (redraws when the picture arrives)
+        val bmp = Thumbs.get(thumb)
         if (bmp != null) {
             Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
-        Box(Modifier.padding(5.dp)) { SiteBadge(card.site) }
+        Box(Modifier.padding(5.dp)) { SiteBadge(site) }
         Row(Modifier.align(Alignment.BottomStart).padding(5.dp).clip(RoundedCornerShape(5.dp))
                 .background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 4.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            if (card.mode != "Audio only") Icon(Ico.Film, Color.White, 12.dp)
-            if (card.mode != "Video only") Icon(Ico.Note, Color.White, 12.dp)
+            if (mode == "Chapters only") Icon(Ico.List, Color.White, 12.dp)
+            else {
+                if (mode != "Audio only") Icon(Ico.Film, Color.White, 12.dp)
+                if (mode != "Video only") Icon(Ico.Note, Color.White, 12.dp)
+            }
         }
     }
 }
@@ -211,6 +227,9 @@ fun Thumbnail(card: Card) {
 @Composable
 fun MainScreen(screen: Screen?, starting: String?, act: Actions) {
     var activity by remember { mutableStateOf(false) }
+    // Back doesn't leave the app (user's choice, 2026-12-22): it closes the Activity panel, else nothing. (Menus,
+    // dialogs, the keyboard and the Defaults screen take Back first.) Home leaves.
+    BackHandler { if (activity) activity = false }
     Column(Modifier.fillMaxSize().background(C.Bg)) {
         TopBar(act)
         LinkRow(act)
@@ -226,6 +245,16 @@ fun MainScreen(screen: Screen?, starting: String?, act: Actions) {
                  softWrap = false, modifier = Modifier.padding(start = 8.dp).weight(1f))
             Btn("Clear finished", act::clearFinished, kind = "ghost", height = 36.dp)
             Btn("Remove all", act::removeAll, kind = "ghost", height = 36.dp)
+        }
+        if (screen.reading > 0) {  // (the desktop's busy row under the link box)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(if (screen.reading == 1) "Reading playlist…" else "Reading ${screen.reading} playlists…",
+                     color = C.Muted, fontSize = 13.sp)
+                androidx.compose.material3.LinearProgressIndicator(
+                    Modifier.padding(start = 12.dp).weight(1f).height(4.dp).clip(RoundedCornerShape(2.dp)),
+                    color = C.Accent, trackColor = C.Field)
+            }
         }
         Box(Modifier.weight(1f)) {
             if (screen.cards.isEmpty()) {
@@ -289,8 +318,9 @@ fun LinkRow(act: Actions) {
 @Composable
 fun CardView(card: Card, act: Actions) {
     var menu by remember { mutableStateOf(false) }
+    // tap a card: its video sheet (the desktop card's dropdowns, name, Subtitles and Chapters)
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.Surface)
-            .border(1.dp, C.Border, RoundedCornerShape(12.dp)).padding(10.dp)) {
+            .border(1.dp, C.Border, RoundedCornerShape(12.dp)).clickable { act.openSheet(card.uid) }.padding(10.dp)) {
         Row {
             Thumbnail(card)
             Column(Modifier.padding(start = 10.dp).weight(1f)) {
@@ -308,7 +338,11 @@ fun CardView(card: Card, act: Actions) {
                     Icon(Ico.More, C.Muted, 16.dp)
                 }
                 DropdownMenu(menu, { menu = false }, Modifier.background(C.Surface)) {
-                    DropdownMenuItem({ Text("Remove", color = C.Error) }, { menu = false; act.remove(card.uid) })
+                    DropdownMenuItem({ Text("Remove", color = C.Error) }, {
+                        android.util.Log.i("ytdown", "card Remove tapped")
+                        menu = false
+                        act.remove(card.uid)
+                    })
                 }
             }
         }
@@ -444,7 +478,7 @@ class DefaultsState(j: JSONObject) {
     val videoFormats = j.getJSONArray("video_formats").let { a -> List(a.length()) { a.getString(it) } }
     val audioFormats = j.getJSONArray("audio_formats").let { a -> List(a.length()) { a.getString(it) } }
     val audioQualities = j.getJSONArray("audio_qualities").let { a -> List(a.length()) { a.getString(it) } }
-    val chapterFormats = j.getJSONArray("chapter_formats").let { a -> List(a.length()) { a.getString(it) } }
+    val chapterFormats = pairs(j.getJSONArray("chapter_formats"))
     val lossless = j.getJSONArray("lossless").let { a -> List(a.length()) { a.getString(it) } }
     val inQueue = j.getInt("in_queue")
 }
@@ -472,7 +506,10 @@ fun DefaultsScreen(d: DefaultsState, back: () -> Unit, setSite: (String) -> Unit
                 when (mode) {
                     "Chapters only" -> {
                         Label("Chapters format")
-                        Dropdown(s.getString("chapters_format"), d.chapterFormats) { set("chapters_format", d.chapterFormats[it]) }
+                        Dropdown(d.chapterFormats.firstOrNull { it.first == s.getString("chapters_format") }?.second
+                                     ?: s.getString("chapters_format"), d.chapterFormats.map { it.second }) {
+                            set("chapters_format", d.chapterFormats[it].first)
+                        }
                     }
                     "Audio only" -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(Modifier.weight(1f)) {
@@ -517,7 +554,8 @@ fun DefaultsScreen(d: DefaultsState, back: () -> Unit, setSite: (String) -> Unit
 }
 
 @Composable
-fun Label(text: String) = Text(text, color = C.Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 4.dp))
+fun Label(text: String, modifier: Modifier = Modifier) =
+    Text(text, color = C.Muted, fontSize = 13.sp, modifier = modifier.padding(bottom = 4.dp))
 
 @Composable
 fun CheckBox(on: Boolean) {
@@ -527,16 +565,21 @@ fun CheckBox(on: Boolean) {
 }
 
 @Composable
-fun Dropdown(current: String, choices: List<String>, pick: (Int) -> Unit) {
+fun Dropdown(current: String, choices: List<String>, enabled: Boolean = true, pick: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
+    var fieldWidth by remember { mutableStateOf(0.dp) }
+    val density = LocalDensity.current
     Box {
-        Row(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp)).background(C.Field)
-                .clickable { open = true }.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(current, color = C.Text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        Row(Modifier.fillMaxWidth().height(48.dp).onSizeChanged { fieldWidth = with(density) { it.width.toDp() } }
+                .clip(RoundedCornerShape(10.dp)).background(C.Field)
+                .clickable(enabled = enabled) { open = true }.padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(current, color = if (enabled) C.Text else C.Muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                  modifier = Modifier.weight(1f))
             Icon(Ico.ChevDown, C.Muted, 14.dp)
         }
-        DropdownMenu(open, { open = false }, Modifier.background(C.Surface)) {
+        // (the list as wide as its field, as the desktop's dropdowns)
+        DropdownMenu(open, { open = false }, Modifier.width(fieldWidth).background(C.Surface)) {
             choices.forEachIndexed { k, c ->
                 DropdownMenuItem({ Text(c, color = if (c == current) C.AccentText else C.Text) },
                                  { open = false; pick(k) })
@@ -546,13 +589,14 @@ fun Dropdown(current: String, choices: List<String>, pick: (Int) -> Unit) {
 }
 
 @Composable
-fun ModeSwitch(modes: List<String>, current: String, pick: (String) -> Unit) {
+fun ModeSwitch(modes: List<String>, current: String, enabled: Boolean = true, bg: Color = C.Surface,
+               pick: (String) -> Unit) {
     val all = listOf("Video + audio", "Video only", "Audio only", "Chapters only")
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(C.Surface).padding(5.dp)) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(bg).padding(5.dp)) {
         for (row in all.chunked(2)) Row {
             for (m in row) {
                 val on = m == current
-                val can = m in modes
+                val can = m in modes && enabled
                 Box(Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(10.dp))
                         .background(if (on) C.Accent else Color.Transparent)
                         .clickable(enabled = can && !on) { pick(m) }, contentAlignment = Alignment.Center) {

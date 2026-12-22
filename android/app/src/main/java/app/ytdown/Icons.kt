@@ -12,12 +12,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** The desktop app's icons (docs/android_design: each drawn on a 100 x 100 grid), drawn with the same shapes. */
 enum class Ico { Download, Retry, Play, Folder, More, Back, ChevDown, ChevUp, ChevRight, Warn, Film, Note, Check,
-    Trash, Close }
+    Trash, Close, Subtitles, List, Link, Search }
 
 @Composable
 fun Icon(icon: Ico, color: Color, size: Dp = 20.dp, modifier: Modifier = Modifier) {
@@ -95,6 +96,35 @@ private fun DrawScope.draw(icon: Ico, c: Color, k: Float) {
         Ico.Close -> {
             line(22f, 22f, 78f, 78f, 9f)
             line(78f, 22f, 22f, 78f, 9f)
+        }
+        Ico.Search -> {
+            drawCircle(c, 30f * k, p(42f, 42f), style = Stroke(9f * k))
+            line(64f, 64f, 86f, 86f, 9f)
+        }
+        Ico.Subtitles -> {
+            drawRoundRect(c, p(6f, 18f), Size(88f * k, 64f * k), androidx.compose.ui.geometry.CornerRadius(12f * k),
+                          style = Stroke(8.5f * k))
+            line(22f, 56f, 52f, 56f, 9f, round = false)
+            line(60f, 56f, 78f, 56f, 9f, round = false)
+            line(22f, 69f, 40f, 69f, 9f, round = false)
+            line(48f, 69f, 78f, 69f, 9f, round = false)
+        }
+        Ico.List -> for (y in listOf(24f, 50f, 76f)) {
+            drawCircle(c, 7.5f * k, p(16f, y))
+            line(34f, y, 88f, y, 10f, round = false)
+        }
+        Ico.Link -> rotate(-45f, p(50f, 50f)) {  // two rounded links and the bar between them
+            drawPath(Path().apply {
+                moveTo(40f * k, 34f * k); lineTo(20f * k, 34f * k)
+                arcTo(androidx.compose.ui.geometry.Rect(4f * k, 34f * k, 36f * k, 66f * k), 270f, -180f, false)
+                lineTo(40f * k, 66f * k)
+            }, c, style = stroke(9f))
+            drawPath(Path().apply {
+                moveTo(60f * k, 34f * k); lineTo(80f * k, 34f * k)
+                arcTo(androidx.compose.ui.geometry.Rect(64f * k, 34f * k, 96f * k, 66f * k), 270f, 180f, false)
+                lineTo(60f * k, 66f * k)
+            }, c, style = stroke(9f))
+            line(32f, 50f, 68f, 50f, 9f)
         }
     }
 }

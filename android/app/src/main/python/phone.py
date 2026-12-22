@@ -16,7 +16,8 @@ from collections import deque
 from ytdown import engine as E
 from ytdown import names as N
 from ytdown import queue_store as Q
-from ytdown.item import Item, fit_site, pick_quality, trim_link
+from ytdown.item import (EDITABLE, Item, can_embed_chapters, chapters_toggle, controls_for, fit_site, pick_quality,
+                         subtitles_toggle, trim_link)
 
 LOADERS = 6  # threads reading video info (engine.read_raw spaces the reads on each site)
 CANCELLED = "Cancelled. Retry continues where it stopped."
@@ -134,21 +135,32 @@ def add(text):
     for url in urls:
         url = E.social_url(url)
         kind = E.classify_link(url)
-        if kind == "video_in_playlist":
-            url = E.video_url(url)  # (the playlist picker comes in a later version: the video itself)
-        it = Item(url)
-        it.settings = defaults_for(url).copy()
-        fit_site(it)
         if kind == "playlist":
-            it.status, it.error = "unavailable", "Playlists can't be added in this version of the phone app yet."
-            log("warn", "Playlists come in a later version", url)
-        with _lock:
-            _items.append(it)
-            _touch()
-        if it.status == "fetching":
-            added.append(it)
+            read_playlist(url)
+            continue
+        if kind == "video_in_playlist":  # (the screen asks: just this video, or choose from the playlist)
+            with _lock:
+                _asks.append(url)
+                _touch()
+            continue
+        added.append(_new_card(url))
     _load(added)
     return len(urls)
+
+
+def _new_card(url, title="", channel="", duration=0, video_id="", info=None):
+    """A card at the end of the queue (the desktop's add_video). info: already known (a playlist's row)."""
+    it = Item(url, title, channel, duration, video_id)
+    it.settings = defaults_for(url).copy()
+    fit_site(it)
+    if info is not None:
+        it.info, it.status = info, "ready"
+        it.settings.quality = pick_quality(defaults_for(url).quality, info.heights)
+        it.filename = E.safe_filename(title)
+    with _lock:
+        _items.append(it)
+        _touch()
+    return it
 
 
 def _load(items):
@@ -175,8 +187,14 @@ def _load_work():
             info = E.fetch_video(it.url, ticket=ticket)
         except E.MultiVideo as multi:
             _split_post(it, multi)
-        except E.IsPlaylist:
-            _info_failed(it, "This link is a playlist; playlists come in a later version of the phone app.")
+        except E.IsPlaylist as pl:  # (a channel, an album, a set: its card goes and the picker opens for it)
+            with _lock:
+                gone = it in _items and it.status == "fetching"
+                if gone:
+                    _items.remove(it)
+                    _touch()
+            if gone:
+                read_playlist(pl.url)
         except Exception as ex:
             block = E.block_reason(ex)
             _info_failed(it, E.clean_error(ex), block, E.is_transient(ex))
@@ -245,6 +263,150 @@ def _split_post(it, multi):
         _touch()
 
 
+# ---- test runs from the PC ----------------------------------------------------------------------------------------
+def run_test(script, args_json):
+    """Runs a test script that adb put in the app's own folder (files/tests: only adb run-as on a debug build can
+    write there), as `python script args...`; its output goes to script + ".out", "DONE <code>" ends it."""
+    import contextlib
+    import runpy
+    import sys
+    folder = os.path.realpath(os.path.join(os.path.dirname(_settings_path), "..", "tests"))
+    path = os.path.realpath(os.path.join(folder, script))
+    if not path.startswith(folder + os.sep) or not os.path.isfile(path):
+        return f"no such test: {script}"
+    args = json.loads(args_json or "[]")
+    extra = os.path.join(folder, "ytdown")  # (test helpers the app doesn't carry, as ytdown/testkit.py)
+    import ytdown
+    if os.path.isdir(extra) and extra not in ytdown.__path__:
+        ytdown.__path__.append(extra)
+
+    def work():
+        code = 0
+        with open(path + ".out", "w", encoding="utf-8", buffering=1) as out, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            old = sys.argv[:]
+            sys.argv = [path] + args
+            try:
+                runpy.run_path(path, run_name="__main__")
+            except SystemExit as ex:
+                code = ex.code if isinstance(ex.code, int) else (0 if ex.code is None else 1)
+            except BaseException:
+                import traceback
+                traceback.print_exc()
+                code = 1
+            finally:
+                sys.argv = old
+            print(f"DONE {code}")
+
+    threading.Thread(target=work, daemon=True, name="test").start()
+    return "started"
+
+
+# ---- playlists (the desktop's read_playlist, PlaylistDialog and "This video is part of a playlist") ---------------
+_reading = 0  # playlists being read ("Reading playlist…" on the screen)
+_asks = []  # video links with a playlist in them, waiting for "Just this video" / "Choose from playlist"
+_lists = {}  # id -> Playlist read and waiting in the picker (the oldest is shown)
+_list_next = 0
+
+
+def read_playlist(url):
+    global _reading
+    with _lock:
+        _reading += 1
+        _touch()
+    log("info", "Reading playlist…", url)
+    threading.Thread(target=_read_playlist, args=(url,), daemon=True, name="playlist").start()
+
+
+def _read_playlist(url):
+    global _reading, _list_next
+    try:
+        pl = E.fetch_playlist(url)
+    except Exception as ex:
+        with _lock:
+            _reading -= 1
+            _log.append((time.strftime("%H:%M:%S"), "error", "Couldn't read playlist", E.clean_error(ex)))
+            _touch()
+        return
+    bad = len(pl.entries) - len(pl.available)
+    with _lock:
+        _reading -= 1
+        _list_next += 1
+        _lists[str(_list_next)] = pl
+        now = time.strftime("%H:%M:%S")
+        _log.append((now, "info", f"Playlist: {pl.title[:60]}",
+                     f"{len(pl.entries)} videos" + (f", {bad} unavailable" if bad else "")))
+        if getattr(pl, "note", ""):  # (what the list is missing: a long Spotify playlist's rest, say)
+            _log.append((now, "warn", f"Playlist: {pl.title[:60]}", pl.note))
+        _touch()
+
+
+def answer_playlist_question(url, choice):
+    """"This video is part of a playlist": choice "video", "playlist" or "" (Cancel)."""
+    with _lock:
+        if url not in _asks:
+            return
+        _asks.remove(url)
+        _touch()
+    if choice == "video":
+        _load([_new_card(E.video_url(url))])
+    elif choice == "playlist":
+        read_playlist(E.playlist_url(url))
+
+
+def playlist(list_id):
+    """What Choose videos shows for a read playlist, as JSON ("" when it's gone)."""
+    with _lock:
+        pl = _lists.get(list_id)
+    if pl is None:
+        return ""
+    bad = [e for e in pl.entries if e.unavailable]
+    cut = len(pl.entries) == E.PLAYLIST_MAX and not all(e.youtube for e in pl.entries)
+    meta = " · ".join(m for m in (pl.channel, f"Showing the first {E.PLAYLIST_MAX} videos" if cut
+                                  else f"{len(pl.entries)} videos") if m)
+    kinds = {}
+    for e in bad:
+        kinds[e.unavailable] = kinds.get(e.unavailable, 0) + 1
+    detail = ", ".join(f"{n} {k.lower()}" for k, n in sorted(kinds.items(), key=lambda kv: -kv[1]))
+    rows = []
+    for e in pl.entries:
+        title = e.title.strip("[]") if e.unavailable and e.title.startswith("[") else e.title
+        line = " · ".join(v for v in (E.fmt_duration(e.duration), e.channel) if v)
+        rows.append([e.index, title or e.video_id or e.url, line, e.unavailable, e.url or "",
+                     "" if e.unavailable else (e.thumb_url or "")])
+    return json.dumps({"id": list_id, "title": pl.title, "meta": meta,
+                       "bad": f"{len(bad)} can't be downloaded ({detail})" if bad else "",
+                       "available": len(pl.available), "rows": rows})
+
+
+def add_entries(list_id, indexes_json):
+    """Add n videos: the ticked rows become cards (the desktop's _add_entries)."""
+    with _lock:
+        pl = _lists.pop(list_id, None)
+        _touch()
+    if pl is None:
+        return
+    chosen = set(json.loads(indexes_json))
+    entries = [e for e in pl.entries if not e.unavailable and e.index in chosen]
+    loads = []
+    for e in entries:
+        # (a list that only gives ids, as Dailymotion's: the card is read, so it shows the real title)
+        info = E.light_info(e) if e.title and e.title != e.video_id and E.classify_link(e.url) == "video" else None
+        it = _new_card(e.url, e.title, e.channel, e.duration, e.video_id, info=info)
+        if info is None:
+            loads.append(it)
+    _load(loads)
+    if entries:
+        log("ok", f"Added {len(entries)} video{'s' if len(entries) != 1 else ''} from the playlist")
+
+
+def drop_playlist(list_id):
+    """Cancel in Choose videos."""
+    with _lock:
+        _lists.pop(list_id, None)
+        _touch()
+
+
 # ---- what the screen shows ---------------------------------------------------------------------------------------
 def format_line(it):
     """What will be saved, as the card's bottom line: "Video + audio · 1080p · MP4 · H.264"."""
@@ -294,6 +456,9 @@ def state(known=-1):
             "version": _version, "cards": [_card(it) for it in _items], "summary": summary(),
             "startable": startable, "busy": any(it.status in ("queued", "downloading", "processing") for it in _items),
             "log": list(_log),
+            # playlists: how many are being read, the first video link to ask about, the first list to choose from
+            "reading": _reading, "ask": _asks[0] if _asks else "",
+            "picker": min(_lists, key=int) if _lists else "",
         })
 
 
@@ -425,6 +590,168 @@ def cancel_question():
                            "stopped.", "Keep downloading", "Stop"])
 
 
+# ---- the video sheet (a card's own choices: the desktop card's dropdowns, name, Subtitles and Chapters) ----------
+LABELS = {"mode": "Mode", "quality": "Max quality", "vformat": "Video format", "aformat": "Audio format",
+          "aquality": "Quality", "cover": "Cover", "lang": "Audio language", "chformat": "Chapters format"}
+
+
+def _pairs(values):
+    """A dropdown's values as [value, label] (the desktop gives plain strings or (value, label) pairs)."""
+    return [[v[0] if v[0] is not None else "", v[1]] if isinstance(v, (tuple, list)) else [v, v] for v in values]
+
+
+def sheet(uid):
+    """Everything the video sheet shows for one card, as JSON ("" when the card is gone)."""
+    with _lock:
+        it = _find(uid)
+        if it is None or it.settings is None:
+            return ""
+        s, info = it.settings, it.info
+        editable = it.status in EDITABLE and info is not None
+        meta = [info.channel if info else it.channel, E.fmt_duration(info.duration if info else it.duration)]
+        if info is not None and info.subtitles:
+            n = len(info.subtitles)
+            meta.append(f"subtitles in {n} language{'s' if n != 1 else ''}")
+        if info is not None and info.chapters:
+            meta.append(f"{info.chapters} chapter{'s' if info.chapters != 1 else ''}")
+        controls = []
+        for key, _w, values, current, enabled, _prefix in controls_for(it):
+            if key == "cover":  # (a picture of your own needs a file picker: a later step)
+                values = [v for v in values if v[0] != "Custom"]
+                if current == "Custom":
+                    values.append(("Custom", "Custom cover"))
+            controls.append({"key": key, "label": LABELS.get(key, key), "values": _pairs(values),
+                             "current": current if current is not None else "", "enabled": bool(enabled)})
+        subs = subtitles_toggle(it, editable)
+        chap = chapters_toggle(it)
+        return json.dumps({
+            "uid": it.uid, "url": it.url, "site": E.site_of(it.url), "title": it.title or it.url,
+            "meta": " · ".join(m for m in meta if m), "thumb": it.thumb_url or "", "status": it.status,
+            "mode": s.mode, "filename": it.filename, "ext": E.final_ext(s), "editable": editable,
+            "controls": controls, "line": format_line(it),
+            "subtitles": {"label": subs[0], "on": subs[1], "enabled": subs[2]} if subs else None,
+            "chapters": {"label": chap[0], "on": chap[1], "enabled": chap[2]} if chap else None,
+            "error": it.error or "", "detail": it.detail or "",
+        })
+
+
+def _edit(uid):
+    """The card, if its choices may still change (not once its download started: the desktop's can_edit)."""
+    it = _find(uid)
+    if it is None or it.settings is None or it.info is None or it.status not in EDITABLE:
+        return None
+    return it
+
+
+def set_choice(uid, key, value):
+    """One of the sheet's dropdowns (the desktop card's _choose). Returns the sheet again."""
+    with _lock:
+        it = _edit(uid)
+        if it is not None:
+            s = it.settings
+            if key == "mode":
+                s.mode = value
+            elif key == "quality":
+                s.quality = value
+            elif key == "vformat":
+                s.video_format = value
+            elif key == "aquality":
+                s.audio_quality = value
+            elif key == "aformat":
+                s.audio_format = value
+            elif key == "cover" and value != "Custom":
+                s.cover, s.thumb = value, ""
+            elif key == "lang":
+                tracks = it.info.audio_tracks
+                code = value or None
+                s.audio_lang = None if code == tracks[0][0] else code
+            elif key == "chformat":
+                s.chapters_format = value
+            _touch()
+    return sheet(uid)
+
+
+def set_filename(uid, name):
+    """The sheet's File name box (checked and fixed when it's saved, as on the desktop)."""
+    with _lock:
+        it = _edit(uid)
+        if it is not None and name != it.filename:
+            it.filename = name
+            _touch()
+
+
+def subtitles_state(uid):
+    """The Subtitles sheet (the desktop's SubtitlesDialog for a card), as JSON."""
+    with _lock:
+        it = _edit(uid)
+        if it is None:
+            return ""
+        s, languages = it.settings, it.info.subtitles
+        prefs = languages is None  # (from a playlist, not read yet: the ticked ones are taken if it has them)
+        if prefs:
+            ticked = set(s.subs_prefs or [])
+            known = dict(E.COMMON_LANGUAGES)
+            rows = list(E.COMMON_LANGUAGES) + sorted(((c, c) for c in ticked if c not in known), key=lambda r: r[0])
+        else:
+            ticked = set(E.pick_subtitles(s, [c for c, _ in languages]) if E.wants_subs(s) else
+                         (s.subs_langs or E.pick_subtitles(E.Settings(subs_prefs=s.subs_prefs),
+                                                           [c for c, _ in languages])))
+            rows = sorted(languages, key=lambda r: r[1].lower())
+        audio = s.mode == "Audio only"
+        return json.dumps({
+            "title": it.title or it.url, "prefs": prefs, "audio": audio,
+            "embed": bool(s.subs_embed and not audio), "file": bool(s.subs_file), "format": s.subs_format,
+            "formats": _pairs(E.SUBTITLE_FORMATS),
+            "rows": [[c, n if n == c else f"{n} ({c})", c in ticked] for c, n in rows],
+        })
+
+
+def set_subtitles(uid, embed, as_file, fmt, codes):
+    """The Subtitles sheet's Done (the desktop's SubtitlesDialog._done). codes: JSON list of language codes."""
+    with _lock:
+        it = _edit(uid)
+        if it is not None:
+            s = it.settings
+            if s.mode != "Audio only":
+                s.subs_embed = bool(embed)
+            s.subs_file = bool(as_file)
+            s.subs_format = fmt if fmt in dict(E.SUBTITLE_FORMATS) else "SRT"
+            chosen = [c for c in json.loads(codes) if isinstance(c, str)]
+            if it.info.subtitles is None:
+                s.subs_prefs, s.subs_langs = chosen, None
+            else:
+                s.subs_langs = chosen
+            _touch()
+    return sheet(uid)
+
+
+def chapters_state(uid):
+    """The Chapters sheet (the desktop's Chapters menu): in the file or not, and a chapters file."""
+    with _lock:
+        it = _edit(uid)
+        if it is None:
+            return ""
+        s = it.settings
+        embed = can_embed_chapters(s)
+        return json.dumps({
+            "title": it.title or it.url, "can_embed": embed, "why_not": "" if embed else
+            f"{s.audio_format} can't hold chapters", "inside": bool(s.chapters and embed),
+            "file": s.chapters_file or "", "formats": _pairs(E.CHAPTER_FORMATS),
+        })
+
+
+def set_chapters(uid, inside, file_format):
+    with _lock:
+        it = _edit(uid)
+        if it is not None:
+            s = it.settings
+            if can_embed_chapters(s):
+                s.chapters = bool(inside)
+            s.chapters_file = file_format if file_format in dict(E.CHAPTER_FORMATS) else ""
+            _touch()
+    return sheet(uid)
+
+
 # ---- defaults ----------------------------------------------------------------------------------------------------
 def defaults_state():
     """The Defaults screen: the chosen site's defaults and every choice, as JSON."""
@@ -437,7 +764,7 @@ def defaults_state():
             "settings": {k: v for k, v in s.__dict__.items() if isinstance(v, (str, int, float, bool)) or v is None},
             "qualities": ["Best", "2160p", "1440p", "1080p", "720p", "480p", "360p"],
             "video_formats": list(E.VIDEO_FORMATS), "audio_formats": list(E.AUDIO_FORMATS),
-            "audio_qualities": list(E.AUDIO_QUALITIES), "chapter_formats": list(E.CHAPTER_FORMATS),
+            "audio_qualities": list(E.AUDIO_QUALITIES), "chapter_formats": _pairs(E.CHAPTER_FORMATS),
             "lossless": list(E.LOSSLESS),
             "in_queue": sum(1 for it in _items if E.defaults_key(E.site_of(it.url)) == _defaults_site
                             and it.status in ("ready", "failed", "cancelled", "fetching")),
@@ -601,9 +928,14 @@ def run(uid, outdir):
         return json.dumps({"status": "failed"})
     with _lock:
         it.detail = "Saving…"
+        it.notes = list(fetched.notes or [])  # (what went wrong with the subtitles: shown once it's saved)
         _touch()
+    # the files saved next to it (name.en.srt, name.cue: engine.finish names them after the file)
+    stem = os.path.splitext(os.path.basename(path))[0] + "."
+    extras = sorted(os.path.join(outdir, f) for f in os.listdir(outdir)
+                    if f.startswith(stem) and os.path.join(outdir, f) != path and os.path.isfile(os.path.join(outdir, f)))
     return json.dumps({"status": "done", "path": path, "mime": _mime(path), "audio": s.mode == "Audio only",
-                       "seconds": time.time() - started})
+                       "extras": [[p, _mime(p)] for p in extras], "seconds": time.time() - started})
 
 
 def _touch_quiet():
@@ -612,8 +944,9 @@ def _touch_quiet():
     _version += 1
 
 
-def saved(uid, where, size, uri=""):
-    """Kotlin put the file in its folder (MediaStore): the card is done. uri: what Open hands to other apps."""
+def saved(uid, where, size, uri="", extras=0):
+    """Kotlin put the file in its folder (MediaStore): the card is done. uri: what Open hands to other apps;
+    extras: how many files went next to it (subtitles, chapters)."""
     global _running
     with _lock:
         it = _find(uid)
@@ -623,9 +956,15 @@ def saved(uid, where, size, uri=""):
         it.status, it.frac, it.pill_text, it.error = "done", 1.0, None, ""
         it.path = where
         it.uri = uri
-        it.detail = f"{os.path.basename(where)} · {E.fmt_bytes(size)}"
-        _log.append((time.strftime("%H:%M:%S"), "ok", f"Done: {it.title[:60]}",
-                     f"{os.path.basename(where)} · {E.fmt_bytes(size)}"))
+        more = f" + {extras} file{'s' if extras != 1 else ''}" if extras else ""
+        notes = getattr(it, "notes", None) or []
+        it.detail = f"{os.path.basename(where)} · {E.fmt_bytes(size)}{more}"
+        _log.append((time.strftime("%H:%M:%S"), "ok", f"Done: {it.title[:60]}", it.detail))
+        if notes:  # (the desktop's words)
+            it.detail += f" · ⚠ without {', '.join(n.split(':')[0].upper() for n in notes)} subtitles (see Activity)"
+            for n in notes:
+                lang, _, why = n.partition(": ")
+                _log.append((time.strftime("%H:%M:%S"), "warn", f"No {lang} subtitles: {it.title[:50]}", why))
         _touch()
 
 
@@ -643,4 +982,6 @@ def _mime(path):
     ext = os.path.splitext(path)[1].lower().lstrip(".")
     return {"mp4": "video/mp4", "mkv": "video/x-matroska", "webm": "video/webm", "mp3": "audio/mpeg",
             "m4a": "audio/mp4", "opus": "audio/ogg", "ogg": "audio/ogg", "wav": "audio/wav", "flac": "audio/flac",
-            "txt": "text/plain", "srt": "application/x-subrip", "gif": "image/gif"}.get(ext, "application/octet-stream")
+            "txt": "text/plain", "srt": "application/x-subrip", "vtt": "text/vtt", "ass": "text/plain",
+            "cue": "text/plain", "xml": "text/xml", "ffmetadata": "text/plain", "gif": "image/gif"}.get(
+        ext, "application/octet-stream")

@@ -10,62 +10,10 @@ import customtkinter as ctk
 from . import engine as E
 from . import theme as T
 from .widgets import button, center_on, prepare_dialog, req_height, show_dialog, work_area
+from .item import (chosen_languages, defaults_subtitles_label, short_codes,  # noqa: F401
+                   subtitle_files, subtitles_toggle, where_text)  # (moved there: the phone shares them)
 
 LIST_ROWS = 8  # languages shown before the list scrolls
-
-
-def short_codes(codes, n=2):
-    """ES, EN +1"""
-    shown = ", ".join(c.upper() for c in codes[:n])
-    return shown + (f" +{len(codes) - n}" if len(codes) > n else "")
-
-
-def chosen_languages(s, info):
-    """The languages a card will download (None: not known yet, the video hasn't been read)."""
-    if not E.wants_subs(s):
-        return []
-    if info is None or info.subtitles is None:
-        return None
-    return E.pick_subtitles(s, [c for c, _ in info.subtitles])
-
-
-def subtitle_files(it):
-    """The endings of the subtitle files a card will save next to its file (["en.srt"]), as far as known."""
-    s = it.settings
-    if s is None or not s.subs_file or s.mode == E.CHAPTERS_ONLY:
-        return []
-    langs = chosen_languages(s, it.info)
-    if langs is None:
-        langs = s.subs_prefs or []
-    return [f"{lang}.{s.subs_format.lower()}" for lang in langs]
-
-
-def where_text(s):
-    """in the video + .srt files"""
-    inside = s.subs_embed and s.mode != "Audio only"
-    files = f".{s.subs_format.lower()} files" if s.subs_file else ""
-    if inside and files:
-        return f"in the video + {files}"
-    return "in the video" if inside else files
-
-
-def subtitles_toggle(it, editable):
-    """The card's Subtitles button: (label, highlighted, enabled), or None when it has none (chapters only)."""
-    s, info = it.settings, it.info
-    if s is None or s.mode == E.CHAPTERS_ONLY:
-        return None
-    if info is not None and info.subtitles == []:
-        return "No subtitles", False, False
-    langs = chosen_languages(s, info)
-    if langs is None:  # from a playlist, not read yet: the preferred languages it will take if it has them
-        langs = list(s.subs_prefs) if E.wants_subs(s) else []
-    return (short_codes(langs) if langs else "Subtitles"), bool(langs), editable
-
-
-def defaults_subtitles_label(s):
-    if not (s.subs_prefs and E.wants_subs(s)):
-        return "Subtitles: off"
-    return f"Subtitles: {short_codes(s.subs_prefs)}, {where_text(s)}"
 
 
 class SubtitlesDialog(ctk.CTkToplevel):

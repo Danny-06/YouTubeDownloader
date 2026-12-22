@@ -79,7 +79,27 @@ class DownloadService : Service() {
                 try {
                     val saved = Saver.publish(this, File(result.getString("path")), result.getString("mime"),
                                               result.optBoolean("audio"))
-                    phone.callAttr("saved", uid, saved.where, saved.size, saved.uri.toString())
+                    // subtitle and chapters files: always in Download/YouTubeDownloader (Android keeps the Music
+                    // folder for sound files)
+                    // (named after the video as Android saved it: "Name (1).mp4" gets "Name (1).en.srt", and a CUE
+                    // sheet's FILE line points at that name)
+                    val video = File(result.getString("path"))
+                    val savedName = saved.where.substringAfterLast('/')
+                    val oldStem = video.nameWithoutExtension
+                    val newStem = savedName.substringBeforeLast('.')
+                    val extras = result.optJSONArray("extras") ?: org.json.JSONArray()
+                    for (k in 0 until extras.length()) {
+                        val f = File(extras.getJSONArray(k).getString(0))
+                        val name = if (f.name.startsWith("$oldStem.")) newStem + f.name.substring(oldStem.length) else f.name
+                        if (newStem != oldStem && f.extension.lowercase() == "cue") {
+                            f.writeText(f.readText().replace("\"${video.name}\"", "\"$savedName\""))
+                        }
+                        // (the type Android itself gives the ending, or it renames name.cue to name.cue.txt)
+                        val mime = android.webkit.MimeTypeMap.getSingleton()
+                            .getMimeTypeFromExtension(f.extension.lowercase()) ?: "application/octet-stream"
+                        Saver.publish(this, f, mime, audio = false, name = name)
+                    }
+                    phone.callAttr("saved", uid, saved.where, saved.size, saved.uri.toString(), extras.length())
                 } catch (e: Throwable) {
                     Log.e("ytdown", "save failed", e)
                     phone.callAttr("save_failed", uid, e.message ?: e.toString())

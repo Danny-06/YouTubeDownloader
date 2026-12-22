@@ -10,7 +10,14 @@ import java.util.concurrent.Executors
 
 /** Card thumbnails: fetched off the UI thread, kept small and in memory (the screen redraws when one arrives). */
 object Thumbs {
-    private val cache = LruCache<String, Bitmap>(80)
+    // (a picture pushed out by newer ones, scrolling a long playlist, is asked for again when it's back in view)
+    private val cache = object : LruCache<String, Bitmap>(80) {
+        override fun entryRemoved(evicted: Boolean, key: String, oldValue: Bitmap, newValue: Bitmap?) {
+            if (!evicted) return
+            synchronized(asked) { asked.remove(key) }
+            android.os.Handler(android.os.Looper.getMainLooper()).post { ready.remove(key) }
+        }
+    }
     private val pool = Executors.newFixedThreadPool(3)
     private val asked = HashSet<String>()
     val ready = mutableStateMapOf<String, Boolean>()  // (read by the cards so they redraw)

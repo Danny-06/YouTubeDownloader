@@ -37,6 +37,18 @@ class MainActivity : ComponentActivity(), Actions {
     private val starting = mutableStateOf<String?>(null)
     private val defaults = mutableStateOf<DefaultsState?>(null)
     private val question = mutableStateOf<Question?>(null)
+    // the video sheet: which card, its data, and its page ("main", "subtitles", "chapters")
+    private val sheet = mutableStateOf<SheetData?>(null)
+    private val sheetPage = mutableStateOf("main")
+    private val subs = mutableStateOf<SubsData?>(null)
+    private val chap = mutableStateOf<ChapData?>(null)
+    private val copied = mutableStateOf(false)
+    @Volatile private var sheetUid: String? = null
+    // playlists: the open Choose videos, the ones closed here (Python drops them a moment later), links answered
+    private val picker = mutableStateOf<PickerData?>(null)
+    private val pickersDone = HashSet<String>()
+    @Volatile private var pickerAsked: String? = null
+    private val answered = androidx.compose.runtime.mutableStateListOf<String>()
     private val worker = Executors.newSingleThreadExecutor()  // (Python calls off the UI thread, in order)
     @Volatile private var phone: PyObject? = null
     @Volatile private var visible = false
@@ -49,13 +61,25 @@ class MainActivity : ComponentActivity(), Actions {
             MaterialTheme(colorScheme = darkColorScheme(background = C.Bg, surface = C.Surface, primary = C.Accent)) {
                 Box(Modifier.fillMaxSize().background(C.Bg).safeDrawingPadding()) {
                     val d = defaults.value
-                    if (d != null) {
+                    val pl = picker.value
+                    if (pl != null) {
+                        PickerScreen(pl, { closePicker(pl.id, it) }, { closePicker(pl.id, null) }) { urls ->
+                            getSystemService(ClipboardManager::class.java)
+                                .setPrimaryClip(ClipData.newPlainText("Links", urls.joinToString("\n")))
+                        }
+                    } else if (d != null) {
                         BackHandler { defaults.value = null }
                         DefaultsScreen(d, { defaults.value = null }, ::setDefaultsSite, ::setDefault, ::applyDefaults)
                     } else {
                         MainScreen(screen.value, starting.value, this@MainActivity)
                     }
+                    sheet.value?.let { VideoSheet(it, sheetPage.value, subs.value, chap.value, copied.value, sheetActs) }
                     question.value?.let { QuestionDialog(it) { question.value = null } }
+                    // "This video is part of a playlist" (asked once per link; the answer goes to Python)
+                    val ask = screen.value?.ask ?: ""
+                    if (ask.isNotEmpty() && ask !in answered && pl == null) {
+                        PlaylistQuestion { choice -> answered.add(ask); call("answer_playlist_question", ask, choice) }
+                    }
                 }
                 LaunchedEffect(Unit) {
                     while (true) {
@@ -89,6 +113,11 @@ class MainActivity : ComponentActivity(), Actions {
             p.callAttr("add", text)
             intent.action = null  // (not again when the screen turns)
         }
+        // (a test script adb put in files/tests: --es test_script test_units.py --es test_args '["work"]')
+        intent?.getStringExtra("test_script")?.let { script ->
+            intent.removeExtra("test_script")
+            Log.i("ytdown", "test $script: " + p.callAttr("run_test", script, intent.getStringExtra("test_args") ?: "[]"))
+        }
         if (intent?.getBooleanExtra("download_all", false) == true) {
             intent.removeExtra("download_all")
             if (p.callAttr("queue_all").toBoolean()) startService()
@@ -102,12 +131,119 @@ class MainActivity : ComponentActivity(), Actions {
             val s = Screen(JSONObject(text))
             version = s.version
             screen.value = s
+            sheetUid?.let { uid -> call("sheet", uid) { showSheet(uid, it) } }  // (its status may have changed)
+            answered.retainAll { it == s.ask }  // (the same link shared again later is asked again)
+            // a playlist read and waiting: Choose videos opens (one at a time, the oldest first)
+            val id = s.picker
+            if (id.isNotEmpty() && id !in pickersDone && picker.value?.id != id && pickerAsked != id) {
+                pickerAsked = id
+                call("playlist", id) { j ->
+                    val text = j?.toString() ?: ""
+                    runOnUiThread {
+                        if (text.isNotEmpty() && id !in pickersDone) {
+                            closeSheet()
+                            picker.value = PickerData(JSONObject(text))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Add (the ticked indexes) or Cancel (null) in Choose videos. */
+    private fun closePicker(id: String, chosen: List<Int>?) {
+        pickersDone.add(id)
+        picker.value = null
+        if (chosen == null) call("drop_playlist", id)
+        else call("add_entries", id, org.json.JSONArray(chosen).toString())
+    }
+
+    /** A sheet() answer: shown while that card's sheet is open ("" = the card is gone: the sheet closes). */
+    private fun showSheet(uid: String, j: PyObject?) {
+        if (sheetUid != uid) return
+        val text = j?.toString() ?: ""
+        runOnUiThread {
+            if (sheetUid != uid) return@runOnUiThread
+            if (text.isEmpty()) closeSheet() else sheet.value = SheetData(JSONObject(text))
+        }
+    }
+
+    private fun closeSheet() {
+        sheetUid = null
+        sheet.value = null
+        sheetPage.value = "main"
+        subs.value = null
+        chap.value = null
+        copied.value = false
+    }
+
+    override fun openSheet(uid: String) {
+        sheetUid = uid
+        sheetPage.value = "main"
+        copied.value = false
+        call("sheet", uid) { showSheet(uid, it) }
+    }
+
+    private val sheetActs = object : SheetActions {
+        override fun close() = closeSheet()
+        override fun back() { sheetPage.value = "main" }
+        override fun choose(key: String, value: String) {
+            val uid = sheetUid ?: return
+            call("set_choice", uid, key, value) { showSheet(uid, it) }
+        }
+        override fun rename(name: String) {
+            val uid = sheetUid ?: return
+            call("set_filename", uid, name)
+        }
+        override fun openSubtitles() {
+            val uid = sheetUid ?: return
+            call("subtitles_state", uid) { j ->
+                val text = j?.toString() ?: ""
+                if (text.isNotEmpty()) runOnUiThread { subs.value = SubsData(JSONObject(text)); sheetPage.value = "subtitles" }
+            }
+        }
+        override fun subtitlesDone(embed: Boolean, file: Boolean, format: String, codes: List<String>) {
+            val uid = sheetUid ?: return
+            call("set_subtitles", uid, embed, file, format, org.json.JSONArray(codes).toString()) {
+                showSheet(uid, it)
+                runOnUiThread { sheetPage.value = "main" }
+            }
+        }
+        override fun openChapters() {
+            val uid = sheetUid ?: return
+            call("chapters_state", uid) { j ->
+                val text = j?.toString() ?: ""
+                if (text.isNotEmpty()) runOnUiThread { chap.value = ChapData(JSONObject(text)); sheetPage.value = "chapters" }
+            }
+        }
+        override fun chaptersDone(inside: Boolean, file: String) {
+            val uid = sheetUid ?: return
+            call("set_chapters", uid, inside, file) {
+                showSheet(uid, it)
+                runOnUiThread { sheetPage.value = "main" }
+            }
+        }
+        override fun download() {
+            val uid = sheetUid ?: return
+            downloadOne(uid)
+            closeSheet()
+        }
+        override fun copyLink() {
+            val d = sheet.value ?: return
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Link", d.url))
+            copied.value = true
+        }
+        override fun remove() {
+            val uid = sheetUid ?: return
+            closeSheet()
+            this@MainActivity.remove(uid)
         }
     }
 
     private fun call(vararg args: Any, then: (PyObject?) -> Unit = {}) {
         worker.execute {
             val p = phone ?: return@execute
+            if (args[0] != "sheet") Log.i("ytdown", "call ${args[0]}")  // (the open sheet reloads with every change)
             try {
                 then(p.callAttr(args[0] as String, *args.drop(1).toTypedArray()))
             } catch (e: Throwable) {
@@ -142,6 +278,7 @@ class MainActivity : ComponentActivity(), Actions {
     private fun askFirst(question: String, vararg args: Any, action: () -> Unit) =
         call(question, *args) { q ->
             val text = q?.toString() ?: ""
+            Log.i("ytdown", "$question -> ${if (text.isEmpty()) "no question" else "asks"}")
             if (text.isEmpty()) action()
             else org.json.JSONArray(text).let {
                 this.question.value = Question(it.getString(0), it.getString(1), it.getString(2), it.getString(3), action)

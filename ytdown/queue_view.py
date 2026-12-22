@@ -20,9 +20,9 @@ from PIL import Image, ImageDraw, ImageTk
 
 from . import engine as E
 from . import theme as T
-from .subtitles import subtitles_toggle
 from .widgets import PopupMenu, draw_icon, place_cursor, site_badge
-from .item import Item  # noqa: F401  (moved there: the Android app shares it)
+from .item import (EDITABLE, Item, can_embed_chapters, chapters_label, chapters_menu,  # noqa: F401
+                   chapters_toggle, controls_for, subtitles_toggle)  # (moved there: the phone shares them)
 
 THUMB = (128, 72)
 NAME_MIN = 150  # narrowest name field before the card's buttons show just their icons
@@ -30,7 +30,6 @@ CARD_H = 122  # logical px; every card has the same height so positions are simp
 GAP = 8
 MODE_ICONS = {"Video + audio": ("film", "note"), "Video only": ("film",), "Audio only": ("note",),
               E.CHAPTERS_ONLY: ("list",)}  # what you get
-EDITABLE = ("ready", "queued", "failed", "cancelled")
 
 
 def ellipsize(text, n):
@@ -54,93 +53,6 @@ class CardHandle:
         self.queue.refresh(self.item)
 
     render = render_status = refresh_controls = update_progress = render_name_hint = _refresh
-
-
-def controls_for(it):
-    """The dropdowns a card shows: (key, width, values, current, enabled, prefix)."""
-    s, info = it.settings, it.info
-    if s is None:
-        return []
-    ok = info is not None and it.status in EDITABLE
-    audio = s.mode == "Audio only"
-    if info is not None and info.gif:
-        modes = ["Video only"]  # an X GIF has no sound
-    else:  # (posts: no Chapters only; SoundCloud: Audio only)
-        modes = E.site_modes(E.site_of(it.url))
-    out = [("mode", 124, modes, s.mode, ok, "")]
-    if s.mode == E.CHAPTERS_ONLY:
-        out.append(("chformat", 210, E.CHAPTER_FORMATS, s.chapters_format, ok, ""))
-        return out
-    if audio:
-        out.append(("aquality", 92, E.AUDIO_QUALITIES, s.audio_quality, ok and s.audio_format not in E.LOSSLESS, ""))
-        out.append(("aformat", 84, E.AUDIO_FORMATS, s.audio_format, ok, ""))
-        if s.audio_format in E.NO_COVER_FORMATS:
-            out.append(("cover", 124, [("Off", "No cover (WAV)")], "Off", False, ""))
-        else:
-            own = [("Custom", "Custom cover" if s.thumb else "Custom image…")]
-            out.append(("cover", 124, E.COVER_STYLES + own, "Custom" if s.thumb else s.cover, ok, ""))
-    else:
-        heights = ["Best"] + [f"{h}p" for h in (info.heights if info else [])]
-        out.append(("quality", 92, heights, s.quality, ok, ""))
-        out.append(("vformat", 140, E.VIDEO_FORMATS, s.video_format, ok, ""))
-    tracks = info.audio_tracks if info else []
-    if len(tracks) > 1 and s.mode != "Video only":
-        out.append(("lang", 170 if audio else 196, tracks, s.audio_lang if s.audio_lang else tracks[0][0], ok,
-                    "Audio: "))
-    return out
-
-
-def can_embed_chapters(s):
-    return not (s.mode == "Audio only" and s.audio_format in E.NO_CHAPTER_FORMATS)
-
-
-def chapters_label(s):
-    """What the Chapters button says: chapters in the file, and the chapters file saved next to it."""
-    inside = s.chapters and can_embed_chapters(s)
-    ext = E.CHAPTER_EXT.get(s.chapters_file)
-    if inside and ext:
-        return f"Chapters + .{ext}"
-    if ext:
-        return f"Chapters .{ext}"
-    return "Chapters" if inside else "No chapters"
-
-
-def chapters_menu(s, changed, allowed=None):
-    """The Chapters menu (cards and defaults): in the file or not, and a chapters file in one of the formats.
-    changed() is called after a choice; allowed(): whether a choice may still be made (a card that started
-    downloading while the menu was open keeps what it has)."""
-    def pick(**kw):
-        if allowed is not None and not allowed():
-            return
-        for k, v in kw.items():
-            setattr(s, k, v)
-        changed()
-
-    embed = can_embed_chapters(s)
-    entries = [
-        {"label": "Chapters in the file" if embed else f"Chapters in the file ({s.audio_format} can't)",
-         "checked": s.chapters and embed, "enabled": embed, "command": lambda: pick(chapters=True)},
-        {"label": "No chapters in the file", "checked": not (s.chapters and embed), "enabled": embed,
-         "command": lambda: pick(chapters=False)},
-        None,
-        {"label": "Don't save a chapters file", "checked": not s.chapters_file, "command": lambda: pick(chapters_file="")},
-    ]
-    for v, label in E.CHAPTER_FORMATS:
-        entries.append({"label": f"Also save {label}",
-                        "checked": s.chapters_file == v, "command": lambda v=v: pick(chapters_file=v)})
-    return entries
-
-
-def chapters_toggle(it):
-    """The card's Chapters button: (label, highlighted, enabled), or None when it has none (chapters only)."""
-    s, info = it.settings, it.info
-    if s is None or s.mode == E.CHAPTERS_ONLY:
-        return None
-    ok = info is not None and it.status in EDITABLE
-    if info is not None and info.chapters == 0:
-        return "No chapters", False, False
-    label = chapters_label(s)
-    return label, label != "No chapters", ok
 
 
 class VirtualQueue(tk.Frame):
