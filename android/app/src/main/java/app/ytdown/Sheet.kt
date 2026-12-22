@@ -313,3 +313,55 @@ private fun ChaptersPage(d: SheetData, c: ChapData, act: SheetActions) {
         Btn("Done", { act.chaptersDone(inside, file) }, kind = "primary")
     }
 }
+
+/** A card's long-press menu (phone.press_menu): the desktop's right-click menu, plus Remove. */
+class PressData(j: JSONObject) {
+    val uid: String = j.getString("uid")
+    val title: String = j.getString("title")
+    val meta: String = j.getString("meta")
+    val url: String = j.getString("url")
+    val channel: String = j.getString("channel")
+    val thumb: String = j.getString("thumb")
+    val site: String = j.getString("site")
+    val mode: String = j.getString("mode")
+    val rows = pairs(j.getJSONArray("rows"))
+}
+
+/** The long-press sheet (docs/android_design, "press"): the menu's groups as the desktop's, split by lines. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PressSheet(d: PressData, close: () -> Unit, pick: (String) -> Unit) {
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val group = mapOf("download" to 0, "copy_link" to 1, "copy_title" to 1, "copy_channel" to 1, "thumb" to 2,
+                      "site_thumb" to 2, "browser" to 3, "remove" to 4)
+    ModalBottomSheet(onDismissRequest = close, sheetState = state, containerColor = C.Surface,
+                     shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+                     dragHandle = {
+                         Box(Modifier.padding(top = 8.dp, bottom = 6.dp).width(36.dp).height(4.dp)
+                                 .clip(RoundedCornerShape(2.dp)).background(C.BorderStrong))
+                     }) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 12.dp).navigationBarsPadding()) {
+            Row(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                ThumbBox(d.thumb, d.site, d.mode, 80.dp)
+                Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                    Text(d.title, color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 2,
+                         overflow = TextOverflow.Ellipsis, lineHeight = 20.sp)
+                    if (d.meta.isNotEmpty()) Text(d.meta, color = C.Muted, fontSize = 12.sp, maxLines = 1,
+                                                  overflow = TextOverflow.Ellipsis)
+                }
+            }
+            var last = -1
+            for ((key, label) in d.rows) {
+                val g = group[key] ?: 9
+                if (last >= 0 && g != last) {
+                    Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().height(1.dp).background(C.Border))
+                }
+                last = g
+                Box(Modifier.fillMaxWidth().height(48.dp).clickable { close(); pick(key) }.padding(horizontal = 20.dp),
+                    contentAlignment = Alignment.CenterStart) {
+                    Text(label, color = if (key == "remove") C.Error else C.Text, fontSize = 15.sp)
+                }
+            }
+        }
+    }
+}

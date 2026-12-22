@@ -479,11 +479,89 @@ def queue_one(uid):
                 _touch()
                 _load([it])
             return False
-        if it.status in ("ready", "failed", "cancelled"):
-            it.status, it.detail, it.error, it.frac, it.pill_text = "queued", "", "", 0.0, None
+        if it.status in ("ready", "failed", "cancelled", "queued"):
+            # (the desktop's download_now: while others download, this one goes next)
+            if _running is not None and it.uid != _running:
+                if it in _first_up:
+                    _first_up.remove(it)
+                _first_up.append(it)
+                if it.status != "queued" or it.pill_text != "Next":
+                    _log.append((time.strftime("%H:%M:%S"), "info", "Downloading next", it.title[:60]))
+                it.pill_text = "Next"
+            elif it.status != "queued":
+                it.pill_text = None
+            if it.status != "queued":
+                it.status, it.detail, it.error, it.frac = "queued", "", "", 0.0
             _cancel.clear()
             _touch()
         return any(i.status == "queued" for i in _items)
+
+
+_first_up = []  # cards whose Download was pressed while another downloaded: they go before the rest
+
+
+def set_thumb(uid, path):
+    """Choose custom thumbnail… (path: a picture copied into the app's folder) or back to the site's ("").
+    Returns "" or why the picture can't be used."""
+    with _lock:
+        it = _find(uid)
+        if it is None or it.settings is None or it.status not in EDITABLE:
+            return "It's downloading already."
+    if path:
+        try:
+            E.check_image(path)
+        except E.BadImage:
+            return ("This image can't be used: it isn't a picture this app can read. JPG, PNG, WebP, AVIF, BMP, GIF "
+                    "and TIFF work.")
+    with _lock:
+        old = it.settings.thumb
+        it.settings.thumb = path
+        _log.append((time.strftime("%H:%M:%S"), "info",
+                     f"{'Custom thumbnail set' if path else 'Custom thumbnail removed'}: {it.title[:60]}", ""))
+        _touch()
+    if old and old != path and os.path.dirname(old) == _thumbs_dir():  # (the app's own copy: not kept)
+        try:
+            os.remove(old)
+        except OSError:
+            pass
+    return ""
+
+
+def _thumbs_dir():
+    return os.path.join(os.path.dirname(_settings_path), "thumbs")
+
+
+def press_menu(uid):
+    """What the long-press sheet offers for a card (the desktop's right-click menu), as JSON."""
+    with _lock:
+        it = _find(uid)
+        if it is None:
+            return ""
+        running = _running is not None
+        rows = []
+        if it.info is not None and it.status in ("ready", "failed", "cancelled", "queued"):
+            first = bool([i for i in _first_up if i.status == "queued" and i in _items][:1] == [it])
+            if not (it.status == "queued" and (first or not running)):
+                rows.append(["download", "Download next" if running else "Download now"])
+        title = (it.info.title if it.info else "") or it.title
+        channel = (it.info.channel if it.info else "") or it.channel
+        rows.append(["copy_link", "Copy link"])
+        if title:
+            rows.append(["copy_title", "Copy title"])
+        if channel:
+            rows.append(["copy_channel", "Copy channel"])
+        if it.settings is not None and it.info is not None and it.status in EDITABLE:
+            rows.append(["thumb", "Choose custom thumbnail…"])
+            if it.settings.thumb:
+                rows.append(["site_thumb", f"Use {E.site_name(E.site_of(it.url)) or 'the video'}'s thumbnail"])
+        if re.match(r"https?://", it.url or "", re.I):
+            rows.append(["browser", "Open in browser"])
+        if it.status not in ("downloading", "processing"):
+            rows.append(["remove", "Remove"])
+        meta = " · ".join(m for m in (channel, E.fmt_duration(it.info.duration if it.info else it.duration)) if m)
+        return json.dumps({"uid": uid, "title": title or it.url, "meta": meta, "url": it.url, "channel": channel,
+                           "thumb": it.thumb_url or "", "site": E.site_of(it.url) or "", "mode": it.settings.mode
+                           if it.settings else "", "rows": rows})
 
 
 def queue_all():
@@ -811,7 +889,10 @@ def next_job():
     """The next queued video's uid (it becomes "downloading"), or "" when there is none."""
     global _running
     with _lock:
-        it = next((i for i in _items if i.status == "queued"), None)
+        _first_up[:] = [i for i in _first_up if i.status == "queued" and i in _items]
+        it = _first_up[0] if _first_up else next((i for i in _items if i.status == "queued"), None)
+        if it in _first_up:
+            _first_up.remove(it)
         if it is None or _cancel.is_set():
             _running = None
             return ""

@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity(), Actions {
                         MainScreen(screen.value, starting.value, this@MainActivity)
                     }
                     sheet.value?.let { VideoSheet(it, sheetPage.value, subs.value, chap.value, copied.value, sheetActs) }
+                    press.value?.let { p -> PressSheet(p, { press.value = null }) { key -> pressed(p, key) } }
                     question.value?.let { QuestionDialog(it) { question.value = null } }
                     // "This video is part of a playlist" (asked once per link; the answer goes to Python)
                     val ask = screen.value?.ask ?: ""
@@ -175,6 +176,68 @@ class MainActivity : ComponentActivity(), Actions {
         subs.value = null
         chap.value = null
         copied.value = false
+    }
+
+    // ---- long press: the desktop's right-click menu ----
+    private val press = mutableStateOf<PressData?>(null)
+    @Volatile private var thumbFor: String? = null  // the card whose custom thumbnail is being picked
+
+    override fun openPress(uid: String) = call("press_menu", uid) { j ->
+        val text = j?.toString() ?: ""
+        if (text.isNotEmpty()) runOnUiThread { press.value = PressData(JSONObject(text)) }
+    }
+
+    private fun pressed(p: PressData, key: String) {
+        fun copy(what: String, text: String) {
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(what, text))
+            call("log", "info", "$what copied", text)
+        }
+        when (key) {
+            "download" -> downloadOne(p.uid)
+            "copy_link" -> copy("Link", p.url)
+            "copy_title" -> copy("Title", p.title)
+            "copy_channel" -> copy("Channel", p.channel)
+            "thumb" -> {
+                thumbFor = p.uid
+                pickImage.launch(androidx.activity.result.PickVisualMediaRequest(
+                    androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+            "site_thumb" -> call("set_thumb", p.uid, "")
+            "browser" -> try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(p.url)))
+            } catch (e: Exception) {
+                call("log", "warn", "No app opens this link", p.url)
+            }
+            "remove" -> remove(p.uid)
+        }
+    }
+
+    /** Choose custom thumbnail…: Android's photo picker; the picture is copied into the app (data/thumbs), as the
+     *  desktop keeps a path, and checked by the core (set_thumb says why one can't be used). */
+    private val pickImage = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
+        val uid = thumbFor ?: return@registerForActivityResult
+        thumbFor = null
+        if (uri == null) return@registerForActivityResult
+        worker.execute {
+            try {
+                val ext = android.webkit.MimeTypeMap.getSingleton()
+                    .getExtensionFromMimeType(contentResolver.getType(uri) ?: "") ?: "jpg"
+                val dir = java.io.File(filesDir, "data/thumbs").apply { mkdirs() }
+                val file = java.io.File(dir, "$uid-${System.currentTimeMillis()}.$ext")
+                contentResolver.openInputStream(uri)!!.use { inp -> file.outputStream().use { inp.copyTo(it) } }
+                val why = phone?.callAttr("set_thumb", uid, file.path)?.toString() ?: ""
+                if (why.isNotEmpty()) {
+                    file.delete()
+                    runOnUiThread {
+                        question.value = Question("This image can't be used", why, "", "OK") {}
+                    }
+                }
+            } catch (e: Throwable) {
+                Log.e("ytdown", "thumbnail", e)
+                phone?.callAttr("log", "error", "Thumbnail not changed", e.message ?: e.toString())
+            }
+        }
     }
 
     override fun openSheet(uid: String) {

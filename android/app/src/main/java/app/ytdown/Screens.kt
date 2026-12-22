@@ -4,6 +4,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -133,6 +135,7 @@ interface Actions {
     fun showFolder(card: Card)
     fun openDefaults()
     fun openSheet(uid: String)
+    fun openPress(uid: String)  // (long press: the right-click menu)
     fun clearLog()
     fun copyLog(text: String)
     fun retryFailed()
@@ -315,12 +318,14 @@ fun LinkRow(act: Actions) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CardView(card: Card, act: Actions) {
     var menu by remember { mutableStateOf(false) }
     // tap a card: its video sheet (the desktop card's dropdowns, name, Subtitles and Chapters)
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.Surface)
-            .border(1.dp, C.Border, RoundedCornerShape(12.dp)).clickable { act.openSheet(card.uid) }.padding(10.dp)) {
+            .border(1.dp, C.Border, RoundedCornerShape(12.dp))
+            .combinedClickable(onLongClick = { act.openPress(card.uid) }) { act.openSheet(card.uid) }.padding(10.dp)) {
         Row {
             Thumbnail(card)
             Column(Modifier.padding(start = 10.dp).weight(1f)) {
@@ -461,8 +466,9 @@ fun QuestionDialog(q: Question, close: () -> Unit) {
             Text(q.text, color = C.Muted, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 10.dp))
             Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp,
                 Alignment.End)) {
-                Btn(q.keep, close, kind = "ghost", height = 40.dp)
-                Btn(q.go, { close(); q.action() }, kind = "danger", height = 40.dp)
+                // (no "keep" answer: a message with only OK)
+                if (q.keep.isNotEmpty()) Btn(q.keep, close, kind = "ghost", height = 40.dp)
+                Btn(q.go, { close(); q.action() }, kind = if (q.keep.isEmpty()) "primary" else "danger", height = 40.dp)
             }
         }
     }
