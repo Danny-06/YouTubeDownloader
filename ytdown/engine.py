@@ -270,6 +270,15 @@ def _site_error(msg, s, name):
         return (f"{name} only shows this when signed in, and the sign-in didn't work: open the video in the browser "
                 f"to check you're signed in there." if signed_in else
                 f"{name} only shows this when signed in (or it's gone). {login_hint()}")
+    if re.search(r"CERTIFICATE_VERIFY_FAILED|SSL: unable to obtain common name|SSL certificate problem|"
+                 r"certificate verify failed", msg, re.I):  # (Rule34Video's DDoS guard on 2026-12-22)
+        return (f"{name}'s secure connection failed: its certificate isn't valid (a problem on the site's side, or "
+                f"something on this network is in the way). Try again later.")
+    # (a page answered with 403 is the site refusing the app, mostly a bot check: SpankBang's whole site did that
+    # from the user's network on 2026-12-22, and "isn't there anymore" sent the user looking for a gone video)
+    if re.search(r"Unable to download webpage: HTTP Error 403", msg, re.I):
+        return (f"{name} refused the request (HTTP 403): it may be blocking downloads from this network for now, "
+                f"or the video is private or gone. Open it in the browser to check, or try again later.")
     if re.search(r"HTTP Error 40[34]|HTTP Error 410|has been (?:removed|deleted)|was deleted|no longer available|"
                  r"not available at the moment|video (?:not found|unavailable)|Not found\.", msg, re.I):
         return f"This video isn't on {name} anymore (removed, made private, or the link is wrong)."

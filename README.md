@@ -92,6 +92,8 @@ test web server that serves made-up videos (`ytdown/testkit.py`) and can misbeha
 - `tests\test_ui.py WORKDIR`: the real window, kept hidden (`ytdown/uitest.py`): damaged saved files, 500 cards
   (longest freeze), names and cuts kept between runs, downloads, a failure and Retry, closing while processing, every
   dialog (about 2 minutes). The exe runs the same with `YouTubeDownloader.exe --selftest-ui OUTDIR`.
+- `tests\live_reads.py [LINKS.json]`: reads one real link per site from `tests\live_links.json` (uses the internet,
+  no downloads); the Android app runs the same file.
 - `tests\test_exe.py WORKDIR [EXE] [--live] [--x URL] [--ig URL]`: the built exe: the window test, two copies at once,
   unpacked files deleted while it runs, yt-dlp missing or damaged, a pending yt-dlp update; `--live` adds the real
   YouTube self-test and public HLS test streams (about 10 minutes)

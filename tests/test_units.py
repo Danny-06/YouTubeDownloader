@@ -123,6 +123,16 @@ def links():
     eq(E._error_site("ERROR: [youtube] abc: Sign in"), "", "_error_site leaves YouTube")
     eq(E.clean_error("ERROR: [Iwara] abc: Video may need login"),
        f"Iwara only shows this when signed in (or it's gone). {E.login_hint()}", "iwara login error")
+    need(E.clean_error("ERROR: [SpankBang] a5nfp: Unable to download webpage: HTTP Error 403: Forbidden (caused by "
+                       "<HTTPError 403: Forbidden>)").startswith("SpankBang refused the request (HTTP 403)"),
+         "403 page = refused, not gone")
+    for raw in ("Unable to download webpage: Failed to perform, curl: (60) SSL: unable to obtain common name from "
+                "peer certificate", "Unable to download webpage: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify "
+                "failed: self-signed certificate"):  # (the PC's curl and the phone's Python say it differently)
+        need(E.clean_error(f"ERROR: [Rule34Video] 4786781: {raw}").startswith("Rule34Video's secure connection "
+                                                                              "failed"), "certificate error words")
+    need("isn't on RedTube anymore" in E.clean_error("ERROR: [RedTube] 123: Unable to download webpage: HTTP Error 404"),
+         "404 page = gone")
     eq(E.block_reason("ERROR: [spankbang] x: HTTP Error 429: Too Many Requests"), "SpankBang is limiting requests "
        "for now", "block_reason other site")
     eq(E.split_part("https://x.com/u/status/1#video-3"), ("https://x.com/u/status/1", 3), "split_part")
