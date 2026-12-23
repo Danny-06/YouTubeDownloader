@@ -404,8 +404,14 @@ fun TopBar(act: Actions) {
     Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Image(painterResource(R.mipmap.ic_launcher), null, Modifier.size(28.dp))
-        Text("YouTube Downloader", color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Medium,
-             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 10.dp).weight(1f))
+        // (a test build is its own app beside the released one, with the same look: it says which one this is)
+        val test = androidx.compose.ui.platform.LocalContext.current.packageName.endsWith(".debug")
+        Column(Modifier.padding(horizontal = 10.dp).weight(1f)) {
+            Text("YouTube Downloader", color = C.Text, fontSize = 17.sp, fontWeight = FontWeight.Medium,
+                 maxLines = 1, overflow = TextOverflow.Ellipsis, lineHeight = 20.sp)
+            if (test) Text("Test build", color = Color(0xFFF5A524), fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                           maxLines = 1, lineHeight = 13.sp)
+        }
         Btn("Defaults", act::openDefaults, height = 36.dp)
         Box {
             Box(Modifier.size(40.dp, 48.dp).clickable { menu = true }, contentAlignment = Alignment.Center) {

@@ -807,6 +807,16 @@ def check_app_update(current, quiet=False):
     quiet (the daily check at start): say nothing when there's none or the check fails."""
     from ytdown import ytdlp_loader as L
 
+    if str(current).endswith("-test") and _releases_url() == APP_RELEASES:
+        # A test build is its own app beside the released one (app.ytdown.debug): a release's APK would install or
+        # update that other app, never this one. (With files/tests/releases_url the check still runs: that's how
+        # the update screens are tried.)
+        if not quiet:
+            log("info", "Test builds aren't updated from the releases", f"installed: {current}")
+            _update_ask("This is a test build", f"You have {current}. Test builds are a separate app, so the app's "
+                        "releases don't update them: a release would install or update the released app beside "
+                        "this one. Use Check for app updates in the released app.", "", "OK")
+        return
     with _lock:
         if _update["busy"]:
             return
