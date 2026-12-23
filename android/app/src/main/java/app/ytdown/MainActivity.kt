@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity(), Actions {
                     if (cs == null) sheet.value?.let { VideoSheet(it, sheetPage.value, subs.value, chap.value, copied.value, sheetActs) }
                     press.value?.let { p -> PressSheet(p, { press.value = null }) { key -> pressed(p, key) } }
                     question.value?.let { QuestionDialog(it) { question.value = null } }
+                    screen.value?.updateChecking?.takeIf { it.isNotEmpty() }?.let { CheckingDialog(it) }
                     // "This video is part of a playlist" (asked once per link; the answer goes to Python)
                     val ask = screen.value?.ask ?: ""
                     if (ask.isNotEmpty() && ask !in answered && pl == null) {

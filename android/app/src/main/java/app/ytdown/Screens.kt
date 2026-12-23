@@ -132,6 +132,7 @@ class Screen(j: JSONObject) {
     val updateAsk = j.optJSONArray("update_ask")  // [number, title, text, keep, go, action], or null
     // an app or yt-dlp update downloading: [what, fraction 0..1, "12.3 MB of 66.0 MB"], else empty
     val updateProgress = j.optJSONArray("update_progress")?.takeIf { it.length() == 3 }
+    val updateChecking: String = j.optString("update_checking")  // a check the user asked for is running: its words
 }
 
 /** Menu > Twitter bird and name for X posts, as the last state said (the badges read it). */
@@ -656,6 +657,20 @@ fun QuestionDialog(q: Question, close: () -> Unit) {
                 if (q.keep.isNotEmpty()) Btn(q.keep, close, kind = "ghost", height = 40.dp)
                 Btn(q.go, { close(); q.action() }, kind = if (q.keep.isEmpty()) "primary" else q.goKind, height = 40.dp)
             }
+        }
+    }
+}
+
+/** "Checking for app updates…" while GitHub is asked: it goes by itself when the answer (or the failure) is there. */
+@Composable
+fun CheckingDialog(text: String) {
+    androidx.compose.ui.window.Dialog(onDismissRequest = {}) {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.Surface)
+                .border(1.dp, C.Border, RoundedCornerShape(16.dp)).padding(20.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp), color = C.Accent,
+                                                                 strokeWidth = 3.dp, trackColor = C.Border)
+            Text(text, color = C.Text, fontSize = 15.sp, lineHeight = 20.sp, modifier = Modifier.padding(start = 16.dp))
         }
     }
 }

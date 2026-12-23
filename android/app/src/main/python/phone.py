@@ -472,7 +472,7 @@ def state(known=-1):
             "x_bird": E.twitter_name, "dark": _dark,
             # Update yt-dlp: whether it's checking or downloading, and its latest question (asked once per number)
             "updating": _update["busy"], "update_ask": _update["ask"] or "",
-            "update_progress": _update["progress"] or [],
+            "update_progress": _update["progress"] or [], "update_checking": _update["checking"],
         })
 
 
@@ -636,7 +636,18 @@ def set_dark(on):
 # The check and the download run on their own threads; their questions reach the screen in state() as
 # [number, title, text, keep, go, action]: action "" (only OK), "download:<version>" or "restart".
 # progress: [what, fraction 0..1, "12.3 MB of 66.0 MB"] while an update downloads (the main screen's bar), else None
-_update = {"busy": False, "ask": None, "n": 0, "progress": None}
+_update = {"busy": False, "ask": None, "n": 0, "progress": None, "checking": "", "since": 0.0}
+
+
+def _checking(text):
+    """The "Checking…" box on the screen while a check the user asked for runs ("" takes it away, once it has been
+    up long enough to be seen: a quick answer would only flash it)."""
+    if not text and _update["checking"]:
+        time.sleep(max(0.0, 0.7 - (time.monotonic() - _update["since"])))
+    with _lock:
+        _update["checking"] = text
+        _update["since"] = time.monotonic()
+        _touch_quiet()
 
 
 def _update_progress(what=None, frac=0.0, detail=""):
@@ -644,6 +655,11 @@ def _update_progress(what=None, frac=0.0, detail=""):
     with _lock:
         _update["progress"] = [what, max(0.0, min(1.0, float(frac))), detail] if what else None
         _touch_quiet()
+
+
+def _check_failure(ex):
+    """What to say when GitHub couldn't be asked (the details stay in Activity)."""
+    return f"GitHub couldn't be reached. Check the connection and try again.\n\n{ex}"
 
 
 def _update_ask(title, text, keep, go, action=""):
@@ -669,14 +685,18 @@ def update_ytdlp():
         _touch_quiet()
     current = yt_dlp.version.__version__
     log("info", "Checking for a newer yt-dlp…", f"installed: {current}")
+    _checking("Checking for a newer yt-dlp…")
 
     def work():
         try:
             latest = L.latest_version()
         except Exception as ex:
             log("error", "Couldn't check for updates", str(ex))
+            _checking("")
+            _update_ask("Couldn't check for updates", _check_failure(ex), "", "OK")
             return
         finally:
+            _checking("")
             with _lock:
                 _update["busy"] = False
                 _touch_quiet()
@@ -792,6 +812,7 @@ def check_app_update(current, quiet=False):
         _touch_quiet()
     if not quiet:
         log("info", "Checking for a newer version of the app…", f"installed: {current}")
+        _checking("Checking for app updates…")
 
     def work():
         try:
@@ -802,8 +823,11 @@ def check_app_update(current, quiet=False):
         except Exception as ex:
             if not quiet:
                 log("error", "Couldn't check for updates", str(ex))
+                _checking("")
+                _update_ask("Couldn't check for updates", _check_failure(ex), "", "OK")
             return
         finally:
+            _checking("")
             with _lock:
                 _update["busy"] = False
                 _touch_quiet()
