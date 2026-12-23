@@ -30,8 +30,8 @@ android {
         targetSdk = 35
         // the Android app's own version (the desktop's is ytdown/version.py); releases are tagged android-v<this>,
         // and the app's update check compares it. versionCode goes up by one with each release
-        versionCode = 7
-        versionName = "1.0.6"
+        versionCode = 8
+        versionName = "1.0.7"
         ndk { abiFilters += listOf("arm64-v8a") }  // 64-bit ARM phones only (the plan)
     }
     // The release key lives outside the repo (..\YouTubeDownloader-signing, see its README.txt): every release must
@@ -93,6 +93,11 @@ chaquopy {
             install("cffi==1.17.1")
             install("chaquopy-libffi")  // (what Chaquopy's cffi itself asks for)
             install("pycparser")
+            // --no-deps holds for the WHOLE list, the packages above it too: what Chaquopy's Pillow asks for has to
+            // be named as well. Without these PIL doesn't load on the phone ("libjpeg_chaquopy.so not found") and
+            // with it ytdown.media: no cut preview at all (1.0.3 to 1.0.6 went out like that).
+            install("chaquopy-libjpeg")
+            install("chaquopy-freetype")
         }
     }
     sourceSets {

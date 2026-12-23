@@ -1831,7 +1831,14 @@ def needs_vp9_conversion(raw, s):
         best_any = max(best_any, h)
         if vcodec.startswith(VP9_CODECS):
             best_vp9 = max(best_vp9, h)
-    return best_any > best_vp9
+    if best_any > best_vp9:
+        return True
+    # The picture is VP9/AV1 already, but the site's only sound is AAC (Threads, Instagram: VP9 with separate
+    # AAC): WebM can't hold that and the merge fails ("Conversion failed!"). ToVP9PP then keeps the picture as it
+    # is and converts the sound to Opus.
+    sounds = [str(f.get("acodec") or "") for f in (raw or {}).get("formats") or []
+              if f.get("acodec") not in (None, "none")]
+    return bool(best_vp9 and sounds and not any(a.startswith(("opus", "vorbis")) for a in sounds))
 
 
 def run_ffmpeg(args, length=None, progress=None, cancelled=None):

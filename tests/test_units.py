@@ -405,6 +405,15 @@ def settings():
     eq(E.needs_vp9_conversion(raw, E.Settings(video_format="WebM · VP9/AV1", quality="720p")), False,
        "vp9 conversion not needed at 720p")
     eq(E.needs_vp9_conversion(None, E.Settings(video_format="WebM · VP9/AV1")), False, "vp9 None raw")
+    # Threads / Instagram: the picture is VP9 already but the only sound is AAC, which WebM can't hold
+    vp9 = {"vcodec": "vp09.00.40.08", "acodec": "none", "width": 1920, "height": 1080}
+    raw = {"formats": [vp9, {"vcodec": "none", "acodec": "mp4a.40.5"}]}
+    eq(E.needs_vp9_conversion(raw, E.Settings(video_format="WebM · VP9/AV1")), True, "WebM: only AAC sound")
+    eq(E.needs_vp9_conversion(raw, E.Settings(video_format="MP4 · H.264")), False, "MP4 keeps AAC sound")
+    raw = {"formats": [vp9, {"vcodec": "none", "acodec": "mp4a.40.2"}, {"vcodec": "none", "acodec": "opus"}]}
+    eq(E.needs_vp9_conversion(raw, E.Settings(video_format="WebM · VP9/AV1")), False, "WebM: Opus sound there")
+    eq(E.needs_vp9_conversion({"formats": [vp9]}, E.Settings(video_format="WebM · VP9/AV1")), False,
+       "WebM: a video without sound")
     s = E.Settings(subs_prefs=["en"])
     t = s.copy()
     t.subs_prefs.append("ja")
