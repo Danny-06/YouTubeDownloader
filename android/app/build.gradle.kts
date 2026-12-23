@@ -30,8 +30,8 @@ android {
         targetSdk = 35
         // the Android app's own version (the desktop's is ytdown/version.py); releases are tagged android-v<this>,
         // and the app's update check compares it. versionCode goes up by one with each release
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.0.3"
         ndk { abiFilters += listOf("arm64-v8a") }  // 64-bit ARM phones only (the plan)
     }
     // The release key lives outside the repo (..\YouTubeDownloader-signing, see its README.txt): every release must
@@ -84,6 +84,15 @@ chaquopy {
             install("brotli")
             install("pycryptodomex")
             install("yt-dlp-ejs")
+            // browser impersonation, as on Windows (sites whose bot check refuses Python's own connections:
+            // SpankBang, Dailymotion); 0.17.1 is the first with an Android package
+            // (it asks for cffi 2.1.1, which has no Android package yet; Chaquopy's own 1.17.1 is given instead, so
+            // pip mustn't look for what the packages ask for themselves: everything they need is listed here)
+            options("--no-deps")
+            install("curl_cffi==0.17.1")
+            install("cffi==1.17.1")
+            install("chaquopy-libffi")  // (what Chaquopy's cffi itself asks for)
+            install("pycparser")
         }
     }
     sourceSets {

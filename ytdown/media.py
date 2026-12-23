@@ -771,6 +771,19 @@ def _copy_ok(path, duration):
     return length > 0 and abs(length - duration) <= max(3.0, duration * 0.08)
 
 
+def pieces_length(info):
+    """How long a video that's streamed in pieces is, read from its own list of pieces (0 if it doesn't say: a
+    live stream's list has no end). The smallest pictures are asked first; two tries at most."""
+    headers = info.get("http_headers") or {}
+    lists = [f for f in info.get("formats") or [] if (f.get("protocol") or "").startswith("m3u8") and f.get("url")
+             and f.get("vcodec") != "none"]
+    for f in sorted(lists, key=lambda f: f.get("height") or f.get("tbr") or 0)[:2]:
+        found = probe_stream(f["url"], with_cookies(f.get("http_headers") or headers, f))["duration"]
+        if found > 0:
+            return found
+    return 0
+
+
 def downloaded_source(url, info, cancelled=None):
     """For videos without a stream the preview can read directly (only HLS pieces): a small copy (up to 480p) is
     downloaded and previewed. Kept for a day, so opening the cutter again is instant. One download per link at a
@@ -782,6 +795,10 @@ def downloaded_source(url, info, cancelled=None):
     if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming", "post_live"):
         raise RuntimeError("No preview: this is a live stream (it has no end to copy), so it can't be cut here.")
     duration = info.get("duration") or 0
+    if duration <= 0:  # the page didn't say: the list of pieces does (their lengths added up)
+        duration = pieces_length(info)
+        if duration > 0:
+            info = dict(info, duration=duration)
     if duration <= 0:
         raise RuntimeError("No preview: the length of this video isn't known, so it can't be copied for a preview.")
     if duration > PREVIEW_COPY_MAX:

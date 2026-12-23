@@ -434,7 +434,7 @@ def classify_link(url):
         ie = sites.extractor_of(url)
         kind = getattr(ie, "_RETURN_TYPE", None) if ie else None
         return "playlist" if kind == "playlist" else "video" if kind == "video" else "other"
-    return "other"
+    return extractors.kind_of(url) or "other"  # (the app's own readers for sites yt-dlp doesn't know)
 
 
 def playlist_url(url):

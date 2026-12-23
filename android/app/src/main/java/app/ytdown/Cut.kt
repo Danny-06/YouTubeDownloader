@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -60,7 +61,12 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -374,6 +380,23 @@ fun CutScreen(s: CutState, act: CutActions) {
     }
 }
 
+/** A time whose digits all take the widest digit's room, so the text keeps its place while the numbers run
+ *  (the phone's own font may draw a 1 narrower than an 8). */
+@Composable
+private fun SteadyTime(text: String, color: Color, size: TextUnit, weight: FontWeight? = null) {
+    val style = LocalTextStyle.current.merge(TextStyle(color = color, fontSize = size, fontWeight = weight))
+    val measurer = rememberTextMeasurer()
+    val digit = with(LocalDensity.current) {
+        remember(style) { ('0'..'9').maxOf { measurer.measure(it.toString(), style).size.width } }.toDp()
+    }
+    Row(Modifier.clearAndSetSemantics { this.text = AnnotatedString(text) }) {  // (read out as one time, not digit by digit)
+        for (ch in text) {
+            if (ch.isDigit()) Box(Modifier.width(digit), contentAlignment = Alignment.Center) { Text(ch.toString(), style = style) }
+            else Text(ch.toString(), style = style)
+        }
+    }
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 private fun Preview(s: CutState, m: CutModel, player: ExoPlayer?) {
@@ -399,10 +422,10 @@ private fun Preview(s: CutState, m: CutModel, player: ExoPlayer?) {
                 Text(message, color = C.Muted, fontSize = 14.sp, textAlign = TextAlign.Center, lineHeight = 19.sp,
                      modifier = Modifier.align(Alignment.Center).padding(24.dp))
             }
-            Text("${fmtTime(m.playhead, true)} / ${fmtTime(m.dur, true)}", color = Color.White, fontSize = 13.sp,
-                 fontWeight = FontWeight.Medium,
-                 modifier = Modifier.align(Alignment.BottomStart).padding(10.dp).clip(RoundedCornerShape(6.dp))
-                     .background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 8.dp, vertical = 4.dp))
+            Box(Modifier.align(Alignment.BottomStart).padding(10.dp).clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 8.dp, vertical = 4.dp)) {
+                SteadyTime("${fmtTime(m.playhead, true)} / ${fmtTime(m.dur, true)}", Color.White, 13.sp, FontWeight.Medium)
+            }
         }
     }
 }
@@ -686,9 +709,13 @@ private fun CutFields(s: CutState, m: CutModel, act: CutActions) {
         }
         val removed = m.start + (m.dur - m.end)
         Row(Modifier.padding(top = 10.dp)) {
-            Text("Result: ${fmtTime(m.end - m.start, true)}", color = C.Text, fontSize = 14.sp,
-                 fontWeight = FontWeight.Medium)
-            if (removed > 0.0005) Text(" · ${fmtTime(removed, true)} removed", color = C.Muted, fontSize = 14.sp)
+            Text("Result: ", color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            SteadyTime(fmtTime(m.end - m.start, true), C.Text, 14.sp, FontWeight.Medium)
+            if (removed > 0.0005) {
+                Text(" · ", color = C.Muted, fontSize = 14.sp)
+                SteadyTime(fmtTime(removed, true), C.Muted, 14.sp)
+                Text(" removed", color = C.Muted, fontSize = 14.sp)
+            }
         }
         if (m.flash.isNotEmpty()) {
             Text(m.flash, color = m.flashColor, fontSize = 13.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 4.dp))

@@ -799,6 +799,175 @@ def site_signins(workdir):
         E.SIGNINS_MENU = old[2]
 
 
+MOON_PAGE = """<meta property="video:duration" content="1245"/>
+<video class="ad-video" src="https://cloudnet.hentai-moon.com/candyai/advert.mp4"></video>
+<script>var flashvars = { video_id: '7806', video_title: 'Pure x Holic: What\\'s this!? - Ep.2',
+video_categories: 'Ahegao, Harem', license_code: '$1',
+video_url: 'https://hentai-moon.com/get_file/1/aa/7000/7806/7806.mp4/?v-acctoken=x', video_url_text: '480p',
+video_alt_url: 'https://hentai-moon.com/get_file/1/bb/7000/7806/7806_720p.mp4/?v-acctoken=y',
+video_alt_url_text: '720p', video_alt_url2: 'https://hentai-moon.com/videos/7806/pure-x-holic-ep-2/',
+video_alt_url2_text: 'More', preview_url: 'https://hentai-moon.com/contents/videos_screenshots/7000/7806/preview.jpg'
+};</script>"""
+
+
+def own_readers():
+    """The app's readers for sites yt-dlp doesn't know, and the length of a video that's streamed in pieces."""
+    from ytdown import extractors as X
+    from ytdown import media as M
+    with E.new_ydl(dict(E.base_options(), quiet=True)) as ydl:
+        keys = list(ydl._ies)
+        eq(keys[-1], "Generic", "yt-dlp's catch-all reader is asked last")
+        need("HentaiMoon" in keys, "the hentai-moon reader is in the list")
+        ie = ydl.get_info_extractor("HentaiMoon")
+        need(isinstance(ie, X.HentaiMoonIE), "the app's hentai-moon reader is the one used")
+        for link, fits in (("https://hentai-moon.com/videos/7806/pure-x-holic-ep-2/", True),
+                           ("https://www.hentai-moon.com/embed/7806", True),
+                           ("https://hentai-moon.com/tags/big-boobs/", False),
+                           ("https://hentai-moon.com/", False)):
+            eq(ie.suitable(link), fits, f"hentai-moon reader takes {link}")
+        asked = []
+        ie._download_webpage = lambda url, *a, **kw: asked.append(url) or MOON_PAGE
+        got = ie._real_extract("https://hentai-moon.com/videos/7806/pure-x-holic-ep-2/")
+        eq(got["title"], "Pure x Holic: What's this!? - Ep.2", "hentai-moon title")
+        eq(got["duration"], 1245, "hentai-moon length")
+        eq([(f["format_id"], f["height"]) for f in got["formats"]], [("480p", 480), ("720p", 720)],
+           "hentai-moon files: the two files, not the advert and not the link to a page")
+        eq(got["categories"], ["Ahegao", "Harem"], "hentai-moon categories")
+        del asked[:]
+        got = ie._real_extract("https://hentai-moon.com/embed/7806")  # (the page names the video's own page)
+        eq(asked, ["https://hentai-moon.com/embed/7806", "https://hentai-moon.com/videos/7806/pure-x-holic-ep-2/"],
+           "an embed link reads the video's page")
+        ie._download_webpage = lambda url, *a, **kw: "<html>nothing here</html>"
+        try:
+            ie._real_extract("https://hentai-moon.com/videos/1/gone/")
+            need(False, "a page without files is an error")
+        except Exception as ex:
+            need("No video files on the page" in str(ex), f"a page without files says so: {ex}")
+
+        # which reader takes which link (the first in yt-dlp's order that says yes)
+        def reader_of(link):
+            return next(key for key, one in ydl._ies.items() if one.suitable(link))
+        for link, want in (
+                ("https://hentaila.com/media/muramata-san-no-aijou/3", "HentaiLa"),
+                ("https://www.hentaila.com/media/muramata-san-no-aijou/3/", "HentaiLa"),
+                ("https://hentaila.com/media/muramata-san-no-aijou", "HentaiLaSeries"),
+                ("https://hentaila.com/hub", "Generic"),
+                ("https://hentaimama.io/episodes/sare-tsuma-wa-ubawaretai-episode-2/", "HentaiMama"),
+                ("https://hentaimama.io/tvshows/sibling-secret/", "HentaiMamaSeries"),
+                ("https://hentaimama.io/genre/uncensored/", "Generic"),
+                ("https://watchhentai.net/videos/sare-tsuma-wa-ubawaretai-episode-2-id-01/", "WatchHentai"),
+                ("https://watchhentai.net/series/sakura-saku-chiru-hanabira/", "WatchHentaiSeries"),
+                ("https://watchhentai.net/genre/ahegao/", "Generic"),
+                ("https://aki-h.com/videos/E8yhjF3Hyc/", "AkiH"),
+                ("https://aki-h.com/watch/aL9DGYSPCM/", "AkiH"),
+                ("https://aki-h.com/episode/mankitsu-happening/", "AkiHSeries"),
+                ("https://aki-h.com/mankitsu-happening/", "AkiHSeries"),
+                ("https://aki-h.com/genre/2d/", "Generic"),
+                ("https://aki-h.com/az-list/other/", "Generic"),
+                ("https://aki-h.com/popular/", "Generic"),
+                ("https://aki-h.com/", "Generic")):
+            eq(reader_of(link), want, f"reader for {link}")
+            # (a series link is known as a list before it's read, so the picker opens at once)
+            eq(E.classify_link(link), "playlist" if want.endswith("Series") else "other" if want == "Generic"
+               else "video", f"kind of {link}")
+        eq(E.classify_link("https://hentai-moon.com/videos/7806/some-title/"), "video", "kind of a hentai-moon link")
+
+        # watchhentai: the scrambled file links, and the page's own length left out
+        import base64
+
+        def scramble(link):  # (what the site does: base64, reversed, XOR, URL-safe base64)
+            back = base64.b64encode(link.encode()).rstrip(b"=")[::-1]
+            return base64.urlsafe_b64encode(bytes(b ^ (13 + i % 17) for i, b in enumerate(back))).decode().rstrip("=")
+        files = ["https://userfiles.net/files/S/some-show/some-show-2_1080p.mp4",
+                 "https://userfiles.net/files/S/some-show/some-show-2_720p.mp4"]
+        for link in files + ["https://userfiles.net/a.mp4", "https://userfiles.net/files/X/" + "y" * 61 + ".mp4"]:
+            eq(X._watchhentai_link(scramble(link)), link, "watchhentai link unscrambled")
+        eq(X._watchhentai_link("not a link!"), None, "watchhentai: garbage is no link")
+        eq(X._watchhentai_link(""), None, "watchhentai: nothing is no link")
+        pages = {
+            "https://watchhentai.net/videos/some-show-episode-2-id-01/":
+                "<title>Some Show - Episode 2 - Watch Hentai, Stream Online English Subbed</title>"
+                "<iframe class='metaframe rptss' data-primary-player-url=\"https://watchhentai.net/player/71688/1/mp4/\">",
+            "https://watchhentai.net/player/71688/1/mp4/":
+                '"duration":"PT24M50S" var whJwSources = [{"file":"%s","type":"video/mp4","label":"1080p","default":true},'
+                '{"file":"%s","type":"video/mp4","label":"720p"},{"file":"junk"}];' % tuple(map(scramble, files)),
+        }
+        ie = ydl.get_info_extractor("WatchHentai")
+        ie._download_webpage = lambda url, *a, **kw: pages[url]
+        got = ie._real_extract("https://watchhentai.net/videos/some-show-episode-2-id-01/")
+        eq(got["title"], "Some Show - Episode 2", "watchhentai title")
+        eq([(f["format_id"], f["url"], f["http_headers"]["Referer"]) for f in got["formats"]],
+           [("1080p", files[0], "https://watchhentai.net/"), ("720p", files[1], "https://watchhentai.net/")],
+           "watchhentai files, each with the site as Referer")
+        need("duration" not in got, "watchhentai: the page's (wrong) length isn't taken")
+
+        # hentaimama: the player tabs in the page's order, the first one that has files is taken
+        asked = []
+        tabs_page = ('<meta itemprop="name" content="Some Show Episode 2"> postid-84839 '
+                     '<a class="options" href="#option-5">mi-1</a><a class="options" href="#option-3">mi-2</a>')
+
+        def mama(url, video_id, note=None, *a, **kw):
+            asked.append((url, (kw.get("data") or b"").decode()))
+            if url.endswith("admin-ajax.php"):
+                tab = kw["data"].decode().rsplit("i=", 1)[1]
+                return ('["","","%s","","%s"]' % (
+                    '<iframe src=\\"https://other.example/player\\">',
+                    '<iframe src=\\"https://hentaimama.io/?dt_embed=r2-mp4&#038;p=abc&#038;ep=84839\\">')
+                    if tab == "5" else "[]")
+            if "dt_embed" in url:
+                return ('jwplayer("x").setup({sources: [{"file":"https://gdvid.info/a/1080p/a-1080p.mp4","label":"1080p",'
+                        '"type":"mp4"},{"file":"https://gdvid.info/a/480p/a-480p.mp4","label":"480p","type":"mp4"}], '
+                        'tracks: []})')
+            return tabs_page
+        ie = ydl.get_info_extractor("HentaiMama")
+        ie._download_webpage = mama
+        got = ie._real_extract("https://hentaimama.io/episodes/some-show-episode-2/")
+        eq(got["title"], "Some Show Episode 2", "hentaimama title")
+        eq([(f["format_id"], f["height"]) for f in got["formats"]], [("1080p", 1080), ("480p", 480)],
+           "hentaimama files")
+        eq([a for a in asked if a[1]], [("https://hentaimama.io/wp-admin/admin-ajax.php",
+                                         "action=get_player_contents&a=84839&i=5")],
+           "hentaimama: the first tab had the files, the second wasn't asked")
+        need(not any("other.example" in a[0] for a in asked), "hentaimama: another site's player isn't opened")
+
+        # hentaila's page data (every value a place in one list), and a list of pieces' length
+        flat = [{"media": 1, "embeds": 6}, {"id": 2, "title": 3, "episodes": 4}, 1230, " Some Show", [5], {"number": 6},
+                {"SUB": 7}, [8], {"server": 9, "url": 10}, "VIP", "https://cdn.example.net/play/" + "ab" * 16]
+        flat[5] = {"number": 11}
+        flat.append(3)
+        got = X._devalue(flat)
+        eq(got["media"], {"id": 1230, "title": " Some Show", "episodes": [{"number": 3}]}, "hentaila page data")
+        eq(got["embeds"]["SUB"][0]["url"], "https://cdn.example.net/play/" + "ab" * 16, "hentaila player link")
+        eq(X._devalue([{"a": -1, "b": 1}, ["Date", "2026-12-23T00:00:00Z"]]), {"a": None, "b": "2026-12-23T00:00:00Z"},
+           "hentaila page data: nothing there, and a date")
+        eq(X._extinf_total("#EXTM3U\n#EXTINF:10.01,\na.ts\n#EXTINF: 9.5,\nb.ts\n#EXT-X-ENDLIST"), 19.51,
+           "length of a list of pieces")
+        eq(X._extinf_total("#EXTM3U\n"), None, "a list without pieces has no length")
+        eq(X._extinf_total(None), None, "no list has no length")
+
+    # a video streamed in pieces, its page silent about the length: the lists are asked, smallest picture first
+    old, asked = M.probe_stream, []
+    try:
+        lengths = {"https://x/240.m3u8": 0, "https://x/480.m3u8": 437.77}
+        M.probe_stream = lambda url, headers=None: asked.append(url) or {"duration": lengths.get(url, 99)}
+        info = {"formats": [{"url": "https://x/1080.m3u8", "protocol": "m3u8_native", "height": 1080},
+                            {"url": "https://x/480.m3u8", "protocol": "m3u8_native", "height": 480},
+                            {"url": "https://x/240.m3u8", "protocol": "m3u8", "height": 240},
+                            {"url": "https://x/sound.m3u8", "protocol": "m3u8_native", "vcodec": "none"},
+                            {"url": "https://x/file.mp4", "protocol": "https", "height": 144}]}
+        eq(M.pieces_length(info), 437.77, "length from the list of pieces")
+        eq(asked, ["https://x/240.m3u8", "https://x/480.m3u8"], "which lists were asked")
+        del asked[:]
+        lengths["https://x/480.m3u8"] = 0
+        eq(M.pieces_length(info), 0, "no list says the length (a live stream)")
+        eq(len(asked), 2, "two tries at most")
+        eq(M.pieces_length({"formats": [{"url": "https://x/file.mp4", "protocol": "https", "height": 144}]}), 0,
+           "nothing streamed in pieces")
+        eq(M.pieces_length({}), 0, "no formats at all")
+    finally:
+        M.probe_stream = old
+
+
 def main():
     workdir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.environ.get("TEMP", "."), "ytd_units")
     r = C.Results(workdir, "units")
@@ -814,6 +983,7 @@ def main():
     r.case("review fixes", review_fixes, workdir)
     r.case("js on demand", js_on_demand)
     r.case("site sign-ins", site_signins, workdir)
+    r.case("own readers", own_readers)
     r.case("deno download", deno_download, workdir)
     r.finish()
 
