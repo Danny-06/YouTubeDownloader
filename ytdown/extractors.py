@@ -575,7 +575,8 @@ def _threads_videos(post, depth=0):
     if videos or depth > 2:
         return videos
     share = (post.get("text_post_app_info") or {}).get("share_info") or {}
-    for key in ("quoted_post", "reposted_post"):
+    # (quoted_attachment_post: a quote shown as an attachment under the text, the usual way to quote a video)
+    for key in ("quoted_post", "quoted_attachment_post", "reposted_post"):
         if isinstance(share.get(key), dict):
             videos = _threads_videos(share[key], depth + 1)
             if videos:
@@ -586,18 +587,25 @@ def _threads_videos(post, depth=0):
 class ThreadsIE(InfoExtractor):
     """threads.com (and its old threads.net): a public post's page carries its data as JSON, the replies and
     suggested posts beside it, so the post is picked by the code in the link. Its files are plain MP4s. A post with
-    several videos is a list of "<post>?video=<n>" links (the app's picker), each read as one video."""
+    several videos is a list of "<post>?video=<n>" links (the app's picker), each read as one video. The Threads
+    app's Share gives a /share/<other code> link that leads on to the post."""
     IE_NAME = "Threads"
-    _VALID_URL = r"https?://(?:www\.)?threads\.(?:com|net)/(?:@[^/?#]+/post|t)/(?P<id>[\w-]+)"
+    _VALID_URL = r"https?://(?:www\.)?threads\.(?:com|net)/(?:@[^/?#]+/post|t|share)/(?P<id>[\w-]+)"
 
     def _real_extract(self, url):
         code = self._match_id(url)
         parts = urllib.parse.urlparse(url)
         which = int_or_none((urllib.parse.parse_qs(parts.query).get("video") or [None])[0])
         page = f"https://www.threads.com{parts.path.rstrip('/')}"
+        browser = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "none"}
+        if parts.path.startswith("/share/"):
+            landed = urllib.parse.urlparse(self._request_webpage(
+                page, code, "Following the share link", impersonate=True, headers=browser).url)
+            if not re.match(r"/(?:@[^/?#]+/post|t)/[\w-]+", landed.path):
+                raise ExtractorError("The share link doesn't lead to a post (removed, or private).", expected=True)
+            return self.url_result(f"https://www.threads.com{landed.path.rstrip('/')}", ThreadsIE)
         session = bool(self._get_cookies(page).get("sessionid"))  # (Threads takes a refused one out of the jar)
-        webpage = self._download_webpage(page, code, impersonate=True,
-                                         headers={"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "none"})
+        webpage = self._download_webpage(page, code, impersonate=True, headers=browser)
         post = None
         for blob in re.findall(r'(?s)<script type="application/json"[^>]*>(.*?)</script>', webpage):
             if f'"code":"{code}"' not in blob:

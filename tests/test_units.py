@@ -968,6 +968,30 @@ def own_readers():
         got = ie._real_extract("https://www.threads.com/t/QUOTEcode12")
         eq((got["title"], got["formats"][0]["url"]), ("Post by @someone", "https://cdn.example/other.mp4"),
            "threads: a quoted video, and a post without text")
+        # (the usual quote of a video: an attachment under the text)
+        pages["https://www.threads.com/t/ATTACHcode1"] = thread_page(
+            tpost("ATTACHcode1", text_post_app_info={"share_info": {"quoted_post": None,
+                                                                    "quoted_attachment_post": other}}), other)
+        got = ie._real_extract("https://www.threads.com/t/ATTACHcode1")
+        eq(got["formats"][0]["url"], "https://cdn.example/other.mp4", "threads: a video quoted as an attachment")
+        # (the Threads app's Share link: another code, which leads on to the post)
+
+        class Landed:
+            def __init__(self, url):
+                self.url = url
+        ie._request_webpage = lambda url, *a, **kw: Landed(
+            "https://www.threads.com/@someone/post/MYcode_1234?xmt=AQG0&slof=1" if url.endswith("/SHAREcode1")
+            else "https://www.threads.com/login")
+        got = ie._real_extract("https://www.threads.com/share/SHAREcode1?xmt=1")
+        eq((got["_type"], got["url"]), ("url", "https://www.threads.com/@someone/post/MYcode_1234"),
+           "threads: a share link leads on to its post")
+        try:
+            ie._real_extract("https://www.threads.com/share/GONEshare12")
+            need(False, "threads: a share link that leads nowhere should fail")
+        except Exception as ex:
+            need("doesn't lead to a post" in str(ex), f"threads: a dead share link says so ({ex})")
+        eq((reader_of("https://www.threads.com/share/BpN2-MBZla"),
+            E.classify_link("https://www.threads.com/share/BpN2-MBZla")), ("Threads", "video"), "threads share link")
         # (signed in, the post has a list of more qualities too; one that can't be read leaves the plain file)
         mpd = ('<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" '
                'mediaPresentationDuration="PT32.8S"><Period duration="PT32.8S">'
