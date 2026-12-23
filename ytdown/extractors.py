@@ -11,6 +11,7 @@ puts them in every YoutubeDL it makes. Drop one when yt-dlp's works again.
 And for sites yt-dlp doesn't know at all (ADDED):
 
 - hentai-moon.com: a KVS site like Rule34Video; yt-dlp's catch-all reader downloaded the advert's clip instead.
+- threads.com (threads.net): a public post's videos, from the data in its page (2026-12-23).
 - hentaila.com, hentaimama.io, watchhentai.net, aki-h.com: episode pages, and their series pages as lists (how each
   one's streams are found is said at its class; all worked out on 2026-12-23).
 """
@@ -555,8 +556,131 @@ OVERRIDES = {"Rule34Video": Rule34VideoIE, "PeekVids": PeekVidsIE, "PlayVids": P
 if _spankbang():
     OVERRIDES["SpankBang"] = _spankbang()
 # sites yt-dlp has no extractor for (its catch-all "Generic" would take their links otherwise)
+def _threads_posts(node):
+    """Every post (a dict with a code and a video_versions entry) in a Threads page's data, in the page's order."""
+    if isinstance(node, dict):
+        if isinstance(node.get("code"), str) and "video_versions" in node:
+            yield node
+        for value in node.values():
+            yield from _threads_posts(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _threads_posts(value)
+
+
+def _threads_videos(post, depth=0):
+    """The videos of a Threads post: its own or its carousel's, else those of the post it quotes or reposts."""
+    items = post.get("carousel_media") or [post]
+    videos = [m for m in items if isinstance(m, dict) and m.get("video_versions")]
+    if videos or depth > 2:
+        return videos
+    share = (post.get("text_post_app_info") or {}).get("share_info") or {}
+    for key in ("quoted_post", "reposted_post"):
+        if isinstance(share.get(key), dict):
+            videos = _threads_videos(share[key], depth + 1)
+            if videos:
+                return videos
+    return []
+
+
+class ThreadsIE(InfoExtractor):
+    """threads.com (and its old threads.net): a public post's page carries its data as JSON, the replies and
+    suggested posts beside it, so the post is picked by the code in the link. Its files are plain MP4s. A post with
+    several videos is a list of "<post>?video=<n>" links (the app's picker), each read as one video."""
+    IE_NAME = "Threads"
+    _VALID_URL = r"https?://(?:www\.)?threads\.(?:com|net)/(?:@[^/?#]+/post|t)/(?P<id>[\w-]+)"
+
+    def _real_extract(self, url):
+        code = self._match_id(url)
+        parts = urllib.parse.urlparse(url)
+        which = int_or_none((urllib.parse.parse_qs(parts.query).get("video") or [None])[0])
+        page = f"https://www.threads.com{parts.path.rstrip('/')}"
+        session = bool(self._get_cookies(page).get("sessionid"))  # (Threads takes a refused one out of the jar)
+        webpage = self._download_webpage(page, code, impersonate=True,
+                                         headers={"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "none"})
+        post = None
+        for blob in re.findall(r'(?s)<script type="application/json"[^>]*>(.*?)</script>', webpage):
+            if f'"code":"{code}"' not in blob:
+                continue
+            for found in _threads_posts(self._parse_json(blob, code, fatal=False) or {}):
+                if found.get("code") == code and (post is None or not _threads_videos(post)):
+                    post = found
+            if post and _threads_videos(post):
+                break
+        if post is None:
+            # (a signed-in page names the account in these; a signed-out one has "0" in all of them)
+            signed_in = bool(re.search(r'"(?:NON_FACEBOOK_USER_ID|actorID)":"?[1-9]', webpage))
+            if session and not signed_in:
+                # (an expired or refused session: Threads then shows nothing, public posts neither. These words
+                # make the engine read again without the sign-in: engine._signin_refused)
+                raise ExtractorError("Unauthorized: Threads didn't accept the sign-in.", expected=True)
+            raise ExtractorError(
+                "Threads doesn't show this post to this account (private or removed), or the site changed."
+                if signed_in else "Threads doesn't show this post without signing in (private or removed), or the "
+                "site changed.", expected=True)
+        videos = _threads_videos(post)
+        if not videos:
+            raise ExtractorError("This post has no video.", expected=True)
+
+        user = post.get("user") or {}
+        name = user.get("username")
+        text = ((post.get("caption") or {}).get("text") or "").strip()
+        title = " ".join(text.split("\n")[0].split())
+        if len(title) > 80:
+            title = title[:77].rstrip() + "…"
+        title = title or (f"Post by @{name}" if name else f"Threads post {code}")
+        if which is None and len(videos) > 1:
+            return self.playlist_result(
+                [self.url_result(f"{page}?video={n}", ThreadsIE, f"{code}_{n}", f"{title} ({n})")
+                 for n in range(1, len(videos) + 1)], code, title)
+        if which is not None and not 1 <= which <= len(videos):
+            raise ExtractorError(f"The post has no video {which} anymore.", expected=True)
+        media = videos[(which or 1) - 1]
+
+        formats, seen = [], set()
+        for version in media.get("video_versions") or []:
+            link = url_or_none(version.get("url")) if isinstance(version, dict) else None
+            if not link or link in seen:
+                continue
+            seen.add(link)
+            formats.append({
+                # (the plain file: H.264 with AAC sound, 720p at most)
+                "url": link, "ext": "mp4", "format_id": f"mp4-{len(formats) + 1}", "vcodec": "avc1",
+                "acodec": "mp4a.40.5",
+                "width": int_or_none(version.get("width")) or int_or_none(media.get("original_width")),
+                "height": int_or_none(version.get("height")) or int_or_none(media.get("original_height")),
+            })
+        # (signed in, the post also has a DASH list with more qualities, up to the original's: VP9 with the sound
+        # apart, as Instagram's)
+        manifest = media.get("video_dash_manifest")
+        if isinstance(manifest, str) and manifest.lstrip().startswith("<"):
+            try:
+                formats.extend(self._parse_mpd_formats(self._parse_xml(manifest, code), mpd_id="dash"))
+            except Exception as ex:  # (a list that can't be read: the plain file is still there)
+                self.report_warning(f"The list of qualities couldn't be read: {ex}")
+        if not formats:
+            raise ExtractorError("No video files in the post (the site changed).", expected=True)
+        pictures = [c for c in (media.get("image_versions2") or {}).get("candidates") or [] if isinstance(c, dict)]
+        several = len(videos) > 1
+        return {
+            "id": f"{code}_{which or 1}" if several else code,
+            "title": f"{title} ({which or 1})" if several else title,
+            "description": text or None,
+            "formats": formats,
+            "thumbnail": url_or_none(pictures[0].get("url")) if pictures else None,
+            "duration": media.get("video_duration") or parse_duration(self._search_regex(
+                r'mediaPresentationDuration="([^"]+)"', manifest if isinstance(manifest, str) else "", "length",
+                default=None)),
+            "uploader": user.get("full_name") or name,
+            "uploader_id": name,
+            "timestamp": int_or_none(post.get("taken_at")),
+            "like_count": int_or_none(post.get("like_count")),
+            "webpage_url": f"{page}?video={which}" if which else page,
+        }
+
+
 ADDED = (HentaiMoonIE, HentaiLaIE, HentaiLaSeriesIE, HentaiMamaIE, HentaiMamaSeriesIE, WatchHentaiIE,
-         WatchHentaiSeriesIE, AkiHIE, AkiHSeriesIE)
+         WatchHentaiSeriesIE, AkiHIE, AkiHSeriesIE, ThreadsIE)
 
 
 def kind_of(url):

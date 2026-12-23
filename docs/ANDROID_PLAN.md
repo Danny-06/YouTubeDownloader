@@ -191,6 +191,8 @@ The app has its real screens now (Compose, the design's sizes and the desktop's 
 1.0.1 on 2026-12-22 (`android-v1.0.1`, APK SHA-256 `c356c866d6b0cdf324e9b6636467ede0e015019fed0e53958f1432ddf110f162`): TNAFlix / EMPFlix links with a language folder (`/es/…`) read by their own reader (the title had a " (1)", no qualities); tried in the test app with the user's link.
 1.0.2 on 2026-12-22 (`android-v1.0.2`, APK SHA-256 `8e9e47484a08524ae58c0b2543c14320cc6af69704d0c5970dc42b11800604b5`): an app update or Update yt-dlp downloading shows its progress in a box of its own under the Queue header (what, %, bar, sizes); before, only the Activity log said it. Tried in the test app with a slow fake release (adb reverse + `files/tests/releases_url`). The box shows from the update after this one (the installed version does the downloading).
 
+1.0.5 on 2026-12-23 (`android-v1.0.5`, APK SHA-256 `d9912915bc44c7360803a119da995095affb7f2b1297f5ba2dc995dfb355f601`): Threads posts (the app's own reader, up to 1080p; a post with several videos opens Choose videos) and a Threads row in Sign-ins (its own page; the user's sign-in tried in the test build: posts read with it; a private account's post not tried).
+
 1.0.4 on 2026-12-23 (`android-v1.0.4`, APK SHA-256 `a87f31d805584182f33bcc1f861cf53acd7e9e775316a371049ff813e9104f00`): Check for app updates and Update yt-dlp show a "Checking…" box while GitHub is asked (at least 0.7 s, not on the quiet daily check), and a message when the check fails.
 
 1.0.3 on 2026-12-23 (`android-v1.0.3`, APK SHA-256 `61831ef784f7d88b337fb56f4f814fffd0c8d6f98c53a0fa52e19d7afb46c10e`), tried in the test build on the same phone:

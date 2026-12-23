@@ -1,4 +1,4 @@
-"""File > Sign-ins (X, Instagram, TikTok, Facebook, Twitch, Niconico, Iwara): which browser's sign-ins (or which cookies.txt file) yt-dlp uses for posts
+"""File > Sign-ins (X, Instagram, TikTok, Facebook, Threads, Twitch, Niconico, Iwara): which browser's sign-ins (or which cookies.txt file) yt-dlp uses for posts
 that are shown only to signed-in people. YouTube is never sent them (see engine.login_options)."""
 import os
 from tkinter import filedialog
@@ -43,7 +43,7 @@ class LoginsDialog(ctk.CTkToplevel):
         card.pack(fill="both", expand=True, padx=24, pady=(22, 18))
         ctk.CTkLabel(card, text="Sign-ins", font=T.font(17, "bold"), text_color=T.TEXT,
                      anchor="w").pack(fill="x")
-        ctk.CTkLabel(card, text=f"Instagram shows most posts, and {x}, TikTok, Facebook, Twitch, Niconico and Iwara "
+        ctk.CTkLabel(card, text=f"Instagram shows most posts, and {x}, TikTok, Facebook, Threads, Twitch, Niconico and Iwara "
                      "some (age-restricted, private, subscribers only), only to people who are signed in. The app can "
                      "use the sign-ins of your browser: be signed in to the site there. "
                      f"They're used for {E.login_site_names()} only, never for YouTube.\n\nChrome and Edge lock their "

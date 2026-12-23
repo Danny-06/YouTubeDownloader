@@ -497,7 +497,8 @@ GUIDE = [
         "blue bird, and says Twitter in the app, instead of the X.",
     ]),
     ("Other sites", [
-        "Links from TikTok, Facebook, SoundCloud, Twitch (videos and clips), Dailymotion, Niconico, Iwara, Pornhub, "
+        "Links from TikTok, Facebook, Threads, SoundCloud, Twitch (videos and clips), Dailymotion, Niconico, Iwara, "
+        "Pornhub, "
         "XVideos, XNXX, xHamster, RedTube, YouPorn, SpankBang, Eporner, TNAFlix, Txxx, Rule34Video and PeekVids work "
         "like YouTube's, and so do most other video sites (whatever yt-dlp knows).",
         "A channel, a user's page, a SoundCloud set or a Twitch videos page opens Choose videos, as a YouTube "
@@ -525,7 +526,8 @@ GUIDE = [
         "{X} GIFs are short videos without sound: their cards are always Video only.",
     ]),
     ("Sign-ins", [
-        "Instagram shows most posts, and {X}, TikTok, Facebook, Twitch and Niconico some (age-restricted, private, "
+        "Instagram shows most posts, and {X}, TikTok, Facebook, Threads, Twitch and Niconico some (age-restricted, "
+        "private, "
         "subscribers only), only to people who are signed in. Menu > Sign-ins opens each site's own sign-in page "
         "inside the app; tap Done when you're signed in. A sign-in is used for that site only, never for YouTube.",
         "Signing in with Google or Apple doesn't work inside the app (they refuse pages inside apps): use the site's "
@@ -1785,6 +1787,7 @@ SIGNIN_SITES = {
     "x": ("https://x.com/i/flow/login", ("x.com", "twitter.com"), ("auth_token",)),
     "tiktok": ("https://www.tiktok.com/login", ("tiktok.com",), ("sid_tt", "sessionid")),
     "facebook": ("https://www.facebook.com/login/", ("facebook.com",), ("c_user",)),
+    "threads": ("https://www.threads.com/login", ("threads.com", "threads.net"), ("sessionid",)),
     "twitch": ("https://www.twitch.tv/login", ("twitch.tv",), ("auth-token",)),
     "niconico": ("https://account.nicovideo.jp/login", ("nicovideo.jp",), ("user_session",)),
 }

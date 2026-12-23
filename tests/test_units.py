@@ -60,6 +60,9 @@ LINKS = [  # (link, classify_link, site_of)
     ("https://www.tiktok.com/@someone", "playlist", "tiktok"),
     ("https://www.twitch.tv/riotgames/videos", "playlist", "twitch"),
     ("https://clips.twitch.tv/FaintLightGullWholeWheat", "video", "twitch"),
+    ("https://www.threads.com/@someone/post/DhQ3MK2geds?xmt=1", "video", "threads"),
+    ("https://threads.net/t/DhQ3MK2geds", "video", "threads"),
+    ("https://www.threads.com/@someone", "other", "threads"),
     ("https://www.dailymotion.com/video/xc6ho96", "video", "dailymotion"),
     ("https://www.nicovideo.jp/watch/sm8628149", "video", "niconico"),
     ("https://www.pornhub.com/view_video.php?viewkey=6ab1560860b31", "video", "pornhub"),
@@ -929,6 +932,101 @@ def own_readers():
                                          "action=get_player_contents&a=84839&i=5")],
            "hentaimama: the first tab had the files, the second wasn't asked")
         need(not any("other.example" in a[0] for a in asked), "hentaimama: another site's player isn't opened")
+
+        # threads: the post of the link among the page's other posts; a quoted video; several videos = a list
+        import json as _json
+
+        def thread_page(*posts):
+            data = {"require": [["x", None, None, [{"__bbox": {"result": {"data": {
+                "relatedPosts": [posts[-1]], "media": posts[0], "replies": list(posts[1:])}}}}]]]}
+            return ('<script type="application/json" data-sjs>{"other":1}</script>'
+                    f'<script type="application/json" data-sjs>{_json.dumps(data, separators=(",", ":"))}</script>')
+
+        def tpost(code, files=None, **more):
+            return dict({"code": code, "taken_at": 1797969648, "like_count": 4, "original_width": 1920,
+                         "original_height": 1080, "user": {"username": "someone", "full_name": "Some One"},
+                         "caption": {"text": "First line  of the post\nsecond line"},
+                         "video_versions": [{"type": 101, "url": u, "width": 1280, "height": 720} for u in files or []]
+                         or None, "image_versions2": {"candidates": [{"url": f"https://cdn.example/{code}.jpg"}]}},
+                        **more)
+
+        pages = {}
+        ie = ydl.get_info_extractor("Threads")
+        ie._download_webpage = lambda url, *a, **kw: pages[url]
+        other = tpost("OTHERcode12", ["https://cdn.example/other.mp4"])
+        pages["https://www.threads.com/@someone/post/MYcode_1234"] = thread_page(
+            tpost("MYcode_1234", ["https://cdn.example/mine.mp4", "https://cdn.example/mine.mp4"]), other, other)
+        got = ie._real_extract("https://www.threads.net/@someone/post/MYcode_1234/?xmt=abc&slof=1")
+        eq((got["id"], got["title"], got["uploader"], got["uploader_id"], got["timestamp"]),
+           ("MYcode_1234", "First line of the post", "Some One", "someone", 1797969648), "threads post")
+        eq([(f["url"], f["width"], f["height"]) for f in got["formats"]], [("https://cdn.example/mine.mp4", 1280, 720)],
+           "threads: the link's post, not the reply's; the same file once")
+        eq(got["webpage_url"], "https://www.threads.com/@someone/post/MYcode_1234", "threads link without tracking")
+        # (no video of its own: the quoted post's)
+        pages["https://www.threads.com/t/QUOTEcode12"] = thread_page(
+            tpost("QUOTEcode12", caption=None, text_post_app_info={"share_info": {"quoted_post": other}}), other)
+        got = ie._real_extract("https://www.threads.com/t/QUOTEcode12")
+        eq((got["title"], got["formats"][0]["url"]), ("Post by @someone", "https://cdn.example/other.mp4"),
+           "threads: a quoted video, and a post without text")
+        # (signed in, the post has a list of more qualities too; one that can't be read leaves the plain file)
+        mpd = ('<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" '
+               'mediaPresentationDuration="PT32.8S"><Period duration="PT32.8S">'
+               '<AdaptationSet contentType="video"><Representation id="v1080" mimeType="video/mp4" '
+               'codecs="vp09.00.40.08" width="1920" height="1080" bandwidth="2000000">'
+               '<BaseURL>https://cdn.example/dash-1080.mp4</BaseURL></Representation></AdaptationSet>'
+               '<AdaptationSet contentType="audio"><Representation id="a1" mimeType="audio/mp4" codecs="mp4a.40.5" '
+               'audioSamplingRate="44100" bandwidth="90000"><BaseURL>https://cdn.example/dash-audio.mp4</BaseURL>'
+               '</Representation></AdaptationSet></Period></MPD>')
+        for code, text, want in (("DASHcode123", mpd, [720, 1080, None]), ("BADdash1234", "<MPD", [720])):
+            pages[f"https://www.threads.com/t/{code}"] = thread_page(
+                tpost(code, ["https://cdn.example/plain.mp4"], video_dash_manifest=text), other)
+            got = ie._real_extract(f"https://www.threads.com/t/{code}")
+            eq(sorted((f.get("height") for f in got["formats"]), key=lambda h: h or 9999), want,
+               f"threads: the qualities of a signed-in page ({code})")
+        # (several videos: a list of ?video=n links, each read as one video)
+        many = tpost("MANYcode123", carousel_media=[
+            tpost("x1", ["https://cdn.example/one.mp4"]), {"video_versions": None},
+            tpost("x2", ["https://cdn.example/two.mp4"])])
+        pages["https://www.threads.com/@someone/post/MANYcode123"] = thread_page(many, other)
+        got = ie._real_extract("https://www.threads.com/@someone/post/MANYcode123")
+        eq((got["_type"], [e["url"] for e in got["entries"]]),
+           ("playlist", ["https://www.threads.com/@someone/post/MANYcode123?video=1",
+                         "https://www.threads.com/@someone/post/MANYcode123?video=2"]), "threads: several videos")
+        got = ie._real_extract("https://www.threads.com/@someone/post/MANYcode123?video=2")
+        eq((got["id"], got["title"], got["formats"][0]["url"]),
+           ("MANYcode123_2", "First line of the post (2)", "https://cdn.example/two.mp4"), "threads: video 2 of a post")
+        for link, words in (("https://www.threads.com/@someone/post/MANYcode123?video=3", "no video 3"),
+                            ("https://www.threads.com/t/GONEcode123", "without signing in")):
+            pages.setdefault("https://www.threads.com/t/GONEcode123", thread_page(other, other))
+            try:
+                ie._real_extract(link)
+                need(False, f"threads: {link} should fail")
+            except Exception as ex:
+                need(words in str(ex), f"threads: {link} says '{words}' ({ex})")
+        pages["https://www.threads.com/t/TEXTcode123"] = thread_page(tpost("TEXTcode123"), other)
+        try:
+            ie._real_extract("https://www.threads.com/t/TEXTcode123")
+            need(False, "threads: a post without a video should fail")
+        except Exception as ex:
+            need("no video" in str(ex), f"threads: a text post says so ({ex})")
+        # (a sign-in Threads refuses shows no post at all: said in the words that make the engine read without it;
+        # a signed-in page without the post is the account's not being let in)
+        ie._get_cookies = lambda url: {"sessionid": "x"}
+        for user, words, refused in (("0", "Unauthorized", True), ("17841400000", "to this account", False)):
+            pages["https://www.threads.com/t/GONEcode123"] = thread_page(other, other) + f'{{"USER_ID":"0","actorID":"{user}"}}'
+            try:
+                ie._real_extract("https://www.threads.com/t/GONEcode123")
+                need(False, "threads: a post that isn't in the page should fail")
+            except Exception as ex:
+                need(words in str(ex), f"threads, signed in as {user}: says '{words}' ({ex})")
+                eq(E._signin_refused(ex), refused, f"threads, signed in as {user}: read again without the sign-in")
+        eq(E.login_options("https://www.threads.com/t/GONEcode123"), {}, "threads: no sign-in chosen, none sent")
+        need(E.site_info("https://threads.net/t/abc").login, "threads is a sign-in site")
+        for link, want in (("https://www.threads.com/@a.b_c/post/DhQ3MK2geds", "Threads"),
+                           ("https://threads.net/t/DhQ3MK2geds?xmt=1", "Threads"),
+                           ("https://www.threads.com/@netflix", "Generic")):
+            eq(reader_of(link), want, f"reader for {link}")
+        eq(E.classify_link("https://www.threads.com/@a.b_c/post/DhQ3MK2geds"), "video", "kind of a threads post")
 
         # hentaila's page data (every value a place in one list), and a list of pieces' length
         flat = [{"media": 1, "embeds": 6}, {"id": 2, "title": 3, "episodes": 4}, 1230, " Some Show", [5], {"number": 6},

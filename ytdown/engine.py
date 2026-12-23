@@ -433,7 +433,9 @@ def classify_link(url):
     if site_of(url):  # another listed site: yt-dlp's extractor says whether it's a list (a channel, a set, a model…)
         ie = sites.extractor_of(url)
         kind = getattr(ie, "_RETURN_TYPE", None) if ie else None
-        return "playlist" if kind == "playlist" else "video" if kind == "video" else "other"
+        # (a listed site yt-dlp has no extractor for, Threads: the app's own reader says)
+        return ("playlist" if kind == "playlist" else "video" if kind == "video"
+                else extractors.kind_of(url) or "other")
     return extractors.kind_of(url) or "other"  # (the app's own readers for sites yt-dlp doesn't know)
 
 
@@ -587,7 +589,7 @@ class MultiVideo(Exception):
 
 
 # Signing in, for the sites that show some videos only to signed-in people (sites.Site.login: X, Instagram, TikTok,
-# Facebook, Twitch, Niconico, Iwara; YouTube is never sent the logins): the browser's own (yt-dlp reads its cookies),
+# Facebook, Threads, Twitch, Niconico, Iwara; YouTube is never sent the logins): the browser's own (yt-dlp reads its cookies),
 # or a cookies.txt file. Set by the app from its settings.
 BROWSERS = ["Firefox", "Chrome", "Edge", "Brave", "Opera", "Vivaldi", "Chromium"]
 logins = {"browser": "", "file": ""}

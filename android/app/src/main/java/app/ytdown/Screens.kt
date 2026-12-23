@@ -247,7 +247,8 @@ fun Pill(status: String, text: String) {
 /** The listed sites' badge colours and short marks (sites.py, the desktop's letter badges). YouTube, X and Instagram
  *  are drawn instead (widgets.site_badge). */
 private val SITE_MARKS = mapOf(
-    "tiktok" to (0xFF101014 to "♪"), "facebook" to (0xFF1877F2 to "f"), "soundcloud" to (0xFFFF5500 to "SC"),
+    "tiktok" to (0xFF101014 to "♪"), "facebook" to (0xFF1877F2 to "f"), "threads" to (0xFF101010 to "@"),
+    "soundcloud" to (0xFFFF5500 to "SC"),
     "spotify" to (0xFF1EB954 to "♫"), "twitch" to (0xFF9146FF to "Tw"), "dailymotion" to (0xFF000D1A to "d"),
     "niconico" to (0xFF3C3C3C to "N"), "iwara" to (0xFF007380 to "I"), "pornhub" to (0xFFFF9900 to "ph"),
     "xvideos" to (0xFFDE2626 to "XV"), "xnxx" to (0xFF195EC8 to "XN"), "xhamster" to (0xFFEA6125 to "xH"),

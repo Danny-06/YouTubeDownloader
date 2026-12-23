@@ -20,7 +20,7 @@ GUIDE = [
         "shows the blue bird, and says Twitter in the app, instead of the X.",
     ]),
     ("Other sites", [
-        "Links from TikTok, Facebook, SoundCloud, Twitch (videos and clips), Dailymotion, Niconico, Iwara, "
+        "Links from TikTok, Facebook, Threads, SoundCloud, Twitch (videos and clips), Dailymotion, Niconico, Iwara, "
         "Pornhub, XVideos, XNXX, xHamster, RedTube, YouPorn, SpankBang, Eporner, TNAFlix, Txxx, Rule34Video and "
         "PeekVids work like YouTube's, and so do most other video sites (whatever yt-dlp knows).",
         "A channel, a user's page, a SoundCloud set or a Twitch videos page opens the playlist window, as a "
@@ -28,7 +28,7 @@ GUIDE = [
         "SoundCloud has only sound: its cards are always Audio only.",
         "TikTok, Facebook, SoundCloud, Spotify and Other sites have their own defaults (the site at the top of the "
         "Defaults panel). Sites that have neither chapters nor subtitles show neither button.",
-        "Some videos are shown only to signed-in people (TikTok, Facebook, Twitch subscribers, Niconico, Iwara): "
+        "Some videos are shown only to signed-in people (TikTok, Facebook, Threads, Twitch subscribers, Niconico, Iwara): "
         "File > Sign-ins uses your browser's sign-ins for those sites too.",
     ]),
     ("Spotify", [

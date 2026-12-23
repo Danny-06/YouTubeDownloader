@@ -43,6 +43,9 @@ SITES = (
          steps=("Best", "1080p", "720p", "540p", "480p", "360p"), own_defaults=True),
     Site("facebook", "Facebook", ("facebook.com", "fb.watch", "fb.com"), ("Facebook",), (24, 119, 242), "f",
          login=True, steps=POST_STEPS, own_defaults=True),
+    # (read by the app's own extractors.ThreadsIE: yt-dlp has none)
+    Site("threads", "Threads", ("threads.com", "threads.net"), ("Threads",), (16, 16, 16), "@", login=True,
+         steps=POST_STEPS),
     Site("soundcloud", "SoundCloud", ("soundcloud.com", "snd.sc"), ("Soundcloud",), (255, 85, 0), "SC", audio=True,
          own_defaults=True, modes=("Audio only",)),
     Site("spotify", "Spotify", ("spotify.com", "spotify.link"), ("Spotify",), (30, 185, 84), "♫", own_defaults=True,
