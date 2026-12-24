@@ -10,7 +10,8 @@ import time
 import tkinter as tk
 import webbrowser
 from collections import deque
-from tkinter import filedialog
+from tkinter import filedialog, simpledialog
+from .extractors import AhetxyIE
 
 import customtkinter as ctk
 import yt_dlp
@@ -892,6 +893,22 @@ class App:
             return
         for url in urls:
             url = E.social_url(url)
+            if AhetxyIE.suitable(url) and AhetxyIE._match_valid_url(url).group("id"):
+                if not ChoiceDialog.ask(
+                        self.root, "Ahetxy download", "Open this page in your browser to verify the download?",
+                        [("Cancel", None, "ghost"), ("Open page", True, "primary")], width=460):
+                    continue
+                webbrowser.open(url)
+                link = simpledialog.askstring(
+                    "Ahetxy download",
+                    "Choose Download on the site and complete verification.\n"
+                    "When the download starts, pause it and open browser downloads (Ctrl+J).\n"
+                    "Copy the download link and paste it here. Leave the browser download paused.",
+                    parent=self.root)
+                if not link or not AhetxyIE.authorize(url, link.strip()):
+                    if link:
+                        self.log("warn", "Expected an Ahetxy download link", "Use https://ahetxy.org/api/videos/stream/…")
+                    continue
             kind = E.classify_link(url)
             if kind == "playlist":
                 self.read_playlist(url)

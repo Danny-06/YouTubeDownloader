@@ -851,6 +851,41 @@ video_alt_url2_text: 'More', preview_url: 'https://hentai-moon.com/contents/vide
 def own_readers():
     """The app's readers for sites yt-dlp doesn't know, and the length of a video that's streamed in pieces."""
     from ytdown import extractors as X
+
+    import base64
+    episode = "https://www.todo-anime.net/ver/20808/example/episodio-1"
+    player = "https://www.mp4upload.com/embed-31pxyj6166fi.html"
+    media = "https://a4.mp4upload.com:183/d/sample.mp4"
+    encoded = base64.b64encode(player.encode()).decode()
+    pages = {episode: f'<title>Example | Todo-Anime</title><button data-player="{encoded}">',
+             player: f'<video src="{media}">'}
+    reader = X.TodoAnimeIE(E.new_ydl({}))
+    reader._download_webpage = lambda url, *a, **kw: pages[url]
+    eq(E.classify_link(episode), "video", "Todo Anime episode")
+    result = reader._real_extract(episode)
+    preview, = result["formats"]
+    eq((result["title"], preview["url"], preview["http_headers"]["Referer"]),
+       ("Example", media, player), "Todo Anime preview format and referer")
+
+    eq(result["thumbnail"], None, "missing episode poster")
+    poster = "https://a4.mp4upload.com/i/episode.jpg"
+    pages[player] = f'<video src="{media}" poster="{poster}">'
+    eq(reader._real_extract(episode)["thumbnail"], poster, "episode poster")
+
+    page = "https://ahetxy.org/a3b/6plzgxax11pm"
+    link = "https://ahetxy.org/api/videos/stream/sample.token"
+    eq(E.classify_link(page), "video", "Ahetxy watch page")
+    reader = X.AhetxyIE()
+    need(not reader.authorize(page, link.replace("ahetxy.org", "example.org")), "reject unrelated links")
+    need(reader.authorize(page, link), "accept Ahetxy file link")
+    try:
+        reader._download_json = lambda *a, **kw: {"title": "Sample"}
+        result = reader._real_extract(page)
+        eq((result["title"], result["url"]), ("Sample", link), "Ahetxy authorized file")
+        eq(reader._real_extract(link)["url"], link, "Ahetxy direct link")
+    finally:
+        reader._links.pop(page, None)
+
     from ytdown import media as M
     with E.new_ydl(dict(E.base_options(), quiet=True)) as ydl:
         keys = list(ydl._ies)

@@ -30,8 +30,8 @@ android {
         targetSdk = 35
         // the Android app's own version (the desktop's is ytdown/version.py); releases are tagged android-v<this>,
         // and the app's update check compares it. versionCode goes up by one with each release
-        versionCode = 9
-        versionName = "1.0.8"
+        versionCode = 10
+        versionName = "1.0.9"
         ndk { abiFilters += listOf("arm64-v8a") }  // 64-bit ARM phones only (the plan)
     }
     // The release key lives outside the repo (..\YouTubeDownloader-signing, see its README.txt): every release must

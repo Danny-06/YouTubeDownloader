@@ -549,6 +549,10 @@ class VirtualQueue(tk.Frame):
 
     def _thumb(self, it, tw, th):
         url = it.thumb_url
+        episode = None
+        if it.info and not (it.settings and it.settings.thumb) and E.extractors.TodoAnimeIE.suitable(it.url):
+            episode = it.url
+            url = url or episode
         if not url:
             return None
         self.visible_urls.add(url)
@@ -568,7 +572,7 @@ class VirtualQueue(tk.Frame):
                 self.schedule()
         # (local: only the picture the user chose is opened from disk; a site's thumbnail must be a web address)
         self.app.thumbs.request(url, (tw, th), got, radius=self.px(8), wanted=lambda u=url: u in self.visible_urls,
-                                local=bool(it.settings is not None and it.settings.thumb and url == it.settings.thumb))
+                                episode=episode, local=bool(it.settings is not None and it.settings.thumb and url == it.settings.thumb))
         return None
 
     # ---- input -----------------------------------------------------------------------------

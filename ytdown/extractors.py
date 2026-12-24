@@ -687,7 +687,69 @@ class ThreadsIE(InfoExtractor):
         }
 
 
-ADDED = (HentaiMoonIE, HentaiLaIE, HentaiLaSeriesIE, HentaiMamaIE, HentaiMamaSeriesIE, WatchHentaiIE,
+class TodoAnimeIE(InfoExtractor):
+    """Read the episode's MP4Upload mirror without running page scripts."""
+    _VALID_URL = r'https?://(?:www\.)?todo-anime\.net/ver/(?P<id>\d+)/[\w-]+/episodio-[\w.-]+/?(?:[?#].*)?$'
+
+    def _real_extract(self, url):
+        episode = self._match_id(url)
+        page = self._download_webpage(url, episode)
+        for value in re.findall(r"""\bdata-player=["']([A-Za-z0-9+/=]+)["']""", page):
+            try:
+                player = base64.b64decode(value, validate=True).decode('ascii')
+            except ValueError:
+                continue
+            if re.fullmatch(r'https://(?:www\.)?mp4upload\.com/embed-[a-zA-Z0-9]+\.html', player):
+                break
+        else:
+            raise ExtractorError('No MP4Upload mirror listed for this episode', expected=True)
+        embed = self._download_webpage(player, episode, headers={'Referer': url})
+        media = self._search_regex(
+            r"""<video\b[^>]*?\ssrc=["'](https://[\w.-]+\.mp4upload\.com(?::\d+)?/[^"']+)""",
+            embed, 'MP4Upload video', default=None)
+        if not media:
+            raise ExtractorError('The MP4Upload mirror is unavailable', expected=True)
+        poster = self._search_regex(
+            r"""<video\b[^>]*?\sposter=["'](https://[\w.-]+\.mp4upload\.com/[^"']+)""",
+            embed, 'episode poster', default=None)
+        title = self._html_extract_title(page, default=None) or f'Todo Anime {episode}'
+        return {'id': episode, 'title': ' '.join(title.split('|')[0].split()),
+                'thumbnail': unescapeHTML(poster) if poster else None,
+                # Cut Preview selects from formats, even for a single progressive file.
+                'formats': [{'url': unescapeHTML(media), 'ext': 'mp4',
+                             'http_headers': {'Referer': player}}]}
+
+
+class AhetxyIE(InfoExtractor):
+    """Use the temporary file link issued after the site's browser verification."""
+    _VALID_URL = r'https://ahetxy\.org/(?:(?:a3b|j58f)/(?P<id>[a-z0-9]{12})/?(?:[?#]\S*)?|api/videos/stream/(?P<token>[A-Za-z0-9._~%=-]+)(?:\?\S*)?)$'
+    _links = {}  # Keep temporary authorizations out of saved page URLs.
+
+    @classmethod
+    def authorize(cls, page, link):
+        match = cls._match_valid_url(link)
+        if not match or not match.group("token"):
+            return False
+        cls._links[page] = link
+        return True
+
+    def _real_extract(self, url):
+        code = self._match_valid_url(url).group("id")
+        link = self._links.get(url) if code else url
+        if not link:
+            raise ExtractorError("Add the Ahetxy page again and paste a fresh browser download link.", expected=True)
+        details = self._download_json(
+            f"https://ahetxy.org/api/videos/{code}/details", code,
+            headers={"Referer": url}, fatal=False) or {} if code else {}
+        if not code:
+            import hashlib
+            code = hashlib.sha256(url.encode()).hexdigest()[:12]
+        return {"id": code, "title": details.get("title") or f"Ahetxy {code}",
+                "thumbnail": url_or_none(details.get("poster_url")), "url": link, "ext": "mp4",
+                "http_headers": {"Referer": url if details else "https://ahetxy.org/"}}
+
+
+ADDED = (TodoAnimeIE, AhetxyIE, HentaiMoonIE, HentaiLaIE, HentaiLaSeriesIE, HentaiMamaIE, HentaiMamaSeriesIE, WatchHentaiIE,
          WatchHentaiSeriesIE, AkiHIE, AkiHSeriesIE, ThreadsIE)
 
 

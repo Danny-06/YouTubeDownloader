@@ -1335,14 +1335,14 @@ class ThumbLoader:
     MAX_BYTES = 8 * 1024 * 1024  # of one downloaded image
     MAX_SECONDS = 25  # for one download, however slowly it trickles
 
-    def request(self, url, px_size, callback, radius=8, wanted=None, local=False):
+    def request(self, url, px_size, callback, radius=8, wanted=None, local=False, episode=None):
         """callback(PIL image of px_size) on the UI thread. Returns True if it was answered from cache.
 
         url: an http(s) address. A file on this PC is loaded only with local=True, for a picture the app itself
         chose (the user's custom thumbnail): the text of a web page is never allowed to name a file."""
         if not url:
             return False
-        key = (url, px_size, radius)
+        key = (url, px_size, radius, episode)
         if not _is_web(url) and not (local and os.path.isabs(url)):
             return False
         with self.cond:
@@ -1384,7 +1384,7 @@ class ThumbLoader:
                 if not still:
                     del self.pending[key]
                     continue
-            img = self._load(*key, local=key in self.local_keys)
+            img = self._load(*key[:3], local=key in self.local_keys, episode=key[3])
             with self.cond:
                 waiters = self.pending.pop(key, [])
                 self.local_keys.discard(key)
@@ -1418,7 +1418,22 @@ class ThumbLoader:
                 chunks.append(chunk)
 
     @staticmethod
-    def _load(url, px_size, radius, local=False):
+    def _load(url, px_size, radius, local=False, episode=None):
+        if episode and not local:
+            if url != episode:
+                poster = ThumbLoader._load(url, px_size, radius)
+                if poster is not None:
+                    return poster
+            try:
+                from . import media
+                source = media.fetch_source(episode)
+                try:
+                    frame = media.grab_frame(source, source.duration * 0.1, px_size)
+                finally:
+                    source.close()
+                return ThumbLoader._fit(frame, px_size, radius) if frame is not None else None
+            except Exception:
+                return None
         try:
             w, h = px_size
             if local:  # an own image, shown whole
@@ -1434,6 +1449,14 @@ class ThumbLoader:
                 im = Image.open(io.BytesIO(data)).convert("RGB")
             else:
                 return None
+            return ThumbLoader._fit(im, px_size, radius)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _fit(im, px_size, radius):
+        try:
+            w, h = px_size
             src_ratio, dst_ratio = im.width / im.height, w / h  # cover-crop to the target aspect ratio
             if src_ratio > dst_ratio:
                 nw = int(im.height * dst_ratio)
