@@ -32,7 +32,11 @@ object Thumbs {
             try {
                 val bytes = if (url.startsWith("/")) java.io.File(url).readBytes()  // (a custom thumbnail)
                 else {
-                    val c = URL(url).openConnection() as HttpURLConnection
+                    val imageUrl = if (url.startsWith("episode:")) {
+                        com.chaquo.python.Python.getInstance().getModule("phone")
+                            .callAttr("episode_poster", url.removePrefix("episode:")).toString()
+                    } else url
+                    val c = URL(imageUrl).openConnection() as HttpURLConnection
                     c.connectTimeout = 15000
                     c.readTimeout = 15000
                     c.setRequestProperty("User-Agent", "Mozilla/5.0")

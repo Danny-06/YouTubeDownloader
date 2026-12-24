@@ -383,10 +383,16 @@ def playlist(list_id):
         title = e.title.strip("[]") if e.unavailable and e.title.startswith("[") else e.title
         line = " · ".join(v for v in (E.fmt_duration(e.duration), e.channel) if v)
         rows.append([e.index, title or e.video_id or e.url, line, e.unavailable, e.url or "",
-                     "" if e.unavailable else (e.thumb_url or "")])
+                     "" if e.unavailable else ("episode:" + e.url if e.poster_episode else e.thumb_url or "")])
     return json.dumps({"id": list_id, "title": pl.title, "meta": meta,
                        "bad": f"{len(bad)} can't be downloaded ({detail})" if bad else "",
                        "available": len(pl.available), "rows": rows})
+
+
+def episode_poster(url):
+    if not E.extractors.TodoAnimeIE.suitable(url):
+        return ""
+    return E.read_raw(url).get("thumbnail") or ""
 
 
 def add_entries(list_id, indexes_json):

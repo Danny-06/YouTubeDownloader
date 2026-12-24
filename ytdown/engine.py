@@ -647,6 +647,13 @@ class Entry:
     youtube: bool = True  # a YouTube video (its thumbnail is known from its id)
 
     @property
+    def poster_episode(self):
+        """Resolve the poster on demand, only for visible Todo Anime rows."""
+        if not self.unavailable and not self.thumb and self.url and extractors.TodoAnimeIE.suitable(self.url):
+            return self.url
+        return None
+
+    @property
     def thumb_url(self):
         if self.thumb:
             return self.thumb
@@ -690,6 +697,9 @@ COMMON_HEIGHTS = (2160, 1440, 1080, 720, 480, 360)  # offered until the video is
 
 def light_info(entry):
     """What's needed to queue a playlist video without asking YouTube about it."""
+    # Todo Anime lists only the series cover. Read selected episodes for their own posters and formats.
+    if extractors.TodoAnimeIE.suitable(entry.url):
+        return None
     return VideoInfo(entry.video_id, entry.url, entry.title, entry.channel, entry.duration, list(COMMON_HEIGHTS),
                      [(None, "Default")], entry.thumb_url, full=False)
 

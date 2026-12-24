@@ -872,6 +872,27 @@ def own_readers():
     pages[player] = f'<video src="{media}" poster="{poster}">'
     eq(reader._real_extract(episode)["thumbnail"], poster, "episode poster")
 
+    series = "https://www.todo-anime.net/anime/976/example/?lang=es"
+    eq(E.classify_link(series), "playlist", "Todo Anime series")
+    listing = X.TodoAnimeSeriesIE(E.new_ydl({}))
+    html = ('<title>Example - Todo-Anime</title>'
+            f'<a href="{episode}">First</a><a href="{episode}?duplicate">First</a>'
+            '<a href="/ver/20809/example/episodio-2/">Next</a>'
+            '<a href="/ver/99/another/episodio-1">Related</a>'
+            '<a href="https://invalid.example/ver/1/example/episodio-3">External</a>')
+    listing._download_webpage = lambda *a, **kw: html
+    result = listing._real_extract(series)
+    eq(result["title"], "Example", "series title")
+    eq([(e["id"], e["title"]) for e in result["entries"]],
+       [("20808", "Example episodio 1"), ("20809", "Example episodio 2")], "unique episodes in page order")
+    eq(result["entries"][0]["url"], episode, "episode link")
+    row = E.Entry(1, "20808", episode, "Example", youtube=False)
+    eq(row.poster_episode, episode, "resolve episode poster for the picker")
+    row.thumb = poster
+    eq(row.poster_episode, None, "use an existing poster directly")
+    row.thumb, row.unavailable = "", "Unavailable"
+    eq(row.poster_episode, None, "skip unavailable episodes")
+
     page = "https://ahetxy.org/a3b/6plzgxax11pm"
     link = "https://ahetxy.org/api/videos/stream/sample.token"
     eq(E.classify_link(page), "video", "Ahetxy watch page")

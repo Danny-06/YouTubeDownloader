@@ -143,9 +143,11 @@ class PlaylistList(tk.Frame):
             c.create_image(tx, mid - th / 2, image=photo, anchor="nw", tags="row")
         else:
             _round_rect(c, tx, mid - th / 2, tx + tw, mid + th / 2, px(6), fill=T.pick(T.FIELD), tags="row")
-            if not bad and e.thumb_url:
-                self.dialog.app.thumbs.request(e.thumb_url, (tw, th), lambda im, k=e.index: self._thumb(k, im),
-                                               radius=px(6), wanted=lambda k=e.index: k in self.visible)
+            episode = e.poster_episode
+            if not bad and (episode or e.thumb_url):
+                self.dialog.app.thumbs.request(episode or e.thumb_url, (tw, th),
+                                               lambda im, k=e.index: self._thumb(k, im), radius=px(6),
+                                               wanted=lambda k=e.index: k in self.visible, episode=episode)
         # text
         x = tx + tw + px(14)
         right = w - px(16)

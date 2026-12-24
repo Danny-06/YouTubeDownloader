@@ -1420,7 +1420,13 @@ class ThumbLoader:
     @staticmethod
     def _load(url, px_size, radius, local=False, episode=None):
         if episode and not local:
-            if url != episode:
+            if url == episode:
+                from . import engine
+                try:
+                    url = engine.read_raw(episode).get("thumbnail")
+                except Exception:
+                    return None
+            if url and url != episode:
                 poster = ThumbLoader._load(url, px_size, radius)
                 if poster is not None:
                     return poster

@@ -720,6 +720,32 @@ class TodoAnimeIE(InfoExtractor):
                              'http_headers': {'Referer': player}}]}
 
 
+class TodoAnimeSeriesIE(InfoExtractor):
+    """List episodes without opening each player or following recommendations."""
+    _VALID_URL = r'https?://(?:www\.)?todo-anime\.net/anime/(?P<id>\d+)/(?P<slug>[\w-]+)/?(?:[?#].*)?$'
+
+    def _real_extract(self, url):
+        series, slug = self._match_valid_url(url).group('id', 'slug')
+        page = self._download_webpage(url, series)
+        title = self._html_extract_title(page, default=None) or slug.replace('-', ' ')
+        title = re.sub(r'\s*[-|]\s*Todo-Anime\s*$', '', title, flags=re.I).strip()
+        episodes = {}
+        for href in re.findall(r"""(?i)<a\b[^>]*?\shref\s*=\s*["']([^"']+)""", page):
+            link = urllib.parse.urljoin(url, unescapeHTML(href))
+            if not TodoAnimeIE.suitable(link):
+                continue
+            path = urllib.parse.urlsplit(link).path.rstrip('/')
+            _, _, episode, show, label = path.split('/')
+            if show != slug or episode in episodes:
+                continue
+            episodes[episode] = self.url_result(
+                'https://www.todo-anime.net' + path, TodoAnimeIE, episode,
+                f"{title} episodio {label[len('episodio-'):]}")
+        if not episodes:
+            raise ExtractorError('No episodes found for this Todo Anime series', expected=True)
+        return self.playlist_result(list(episodes.values()), series, title)
+
+
 class AhetxyIE(InfoExtractor):
     """Use the temporary file link issued after the site's browser verification."""
     _VALID_URL = r'https://ahetxy\.org/(?:(?:a3b|j58f)/(?P<id>[a-z0-9]{12})/?(?:[?#]\S*)?|api/videos/stream/(?P<token>[A-Za-z0-9._~%=-]+)(?:\?\S*)?)$'
@@ -749,7 +775,7 @@ class AhetxyIE(InfoExtractor):
                 "http_headers": {"Referer": url if details else "https://ahetxy.org/"}}
 
 
-ADDED = (TodoAnimeIE, AhetxyIE, HentaiMoonIE, HentaiLaIE, HentaiLaSeriesIE, HentaiMamaIE, HentaiMamaSeriesIE, WatchHentaiIE,
+ADDED = (TodoAnimeIE, TodoAnimeSeriesIE, AhetxyIE, HentaiMoonIE, HentaiLaIE, HentaiLaSeriesIE, HentaiMamaIE, HentaiMamaSeriesIE, WatchHentaiIE,
          WatchHentaiSeriesIE, AkiHIE, AkiHSeriesIE, ThreadsIE)
 
 

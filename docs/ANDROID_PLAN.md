@@ -191,6 +191,8 @@ The app has its real screens now (Compose, the design's sizes and the desktop's 
 1.0.1 on 2026-12-22 (`android-v1.0.1`, APK SHA-256 `c356c866d6b0cdf324e9b6636467ede0e015019fed0e53958f1432ddf110f162`): TNAFlix / EMPFlix links with a language folder (`/es/…`) read by their own reader (the title had a " (1)", no qualities); tried in the test app with the user's link.
 1.0.2 on 2026-12-22 (`android-v1.0.2`, APK SHA-256 `8e9e47484a08524ae58c0b2543c14320cc6af69704d0c5970dc42b11800604b5`): an app update or Update yt-dlp downloading shows its progress in a box of its own under the Queue header (what, %, bar, sizes); before, only the Activity log said it. Tried in the test app with a slow fake release (adb reverse + `files/tests/releases_url`). The box shows from the update after this one (the installed version does the downloading).
 
+1.0.10 on 2026-12-24 (`android-v1.0.10`, APK SHA-256 `d0f8cf16d8a5e12cc03a0021bb9f52e231d95a70ad3bc4629651c89798b9a67b`) adds Todo Anime series links and loads episode posters in the picker as rows come into view.
+
 1.0.9 on 2026-12-24 (`android-v1.0.9`, APK SHA-256 `f71ac22ed9f83509390449b07813db83c929995e3447707f417042d15ed5f2af`) adds Todo Anime episode links via MP4Upload and episode posters when available.
 
 1.0.8 on 2026-12-24 (`android-v1.0.8`, APK SHA-256 `0bedb415492af7325d38d09052b3dee15e6a2bc048dac574177c011673835ab7`): an X GIF's shared link (it ends in `/video/1`, and yt-dlp refuses it with "Media #1 is not a video") is read as the post's plain link.
