@@ -1235,11 +1235,34 @@ def _held_back(text):
     return any(m in text for m in _HELD_BACK) and "No supported JavaScript runtime" not in text
 
 
+def _x_without_media(url):
+    """An X post's link without its /video/N ending (None when it isn't such a link)."""
+    base, part = split_part(url)
+    if site_of(base) != "x":
+        return None
+    u = urllib.parse.urlparse(base)
+    path = re.sub(r"/video/\d+/?$", "", u.path)
+    if path == u.path:
+        return None
+    plain = urllib.parse.urlunparse(u._replace(path=path))
+    return part_url(plain, part) if part else plain
+
+
 def _read_now(url):
     """One read from the site (read_raw decides when). YouTube is read without a JavaScript runtime first, and again
     with one (when there is one) only if YouTube held formats back."""
     if site_of(split_part(url)[0]) != "youtube":
-        return _read_once(url)
+        try:
+            return _read_once(url)
+        except (DownloadCancelled, MultiVideo, IsPlaylist):
+            raise
+        except Exception as ex:
+            # X: a GIF's own link ends in /video/1 like a video's (what the X app's Share gives), and yt-dlp then
+            # refuses it ("Media #1 is not a video"); the post's plain link gives the GIF
+            plain = _x_without_media(url)
+            if not (plain and "is not a video" in str(ex)):
+                raise
+            return _read_once(plain)
     kept = _WarningsKept()
     try:
         raw = _read_once(url, logger=kept)

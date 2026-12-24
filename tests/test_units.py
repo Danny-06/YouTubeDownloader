@@ -414,6 +414,32 @@ def settings():
     eq(E.needs_vp9_conversion(raw, E.Settings(video_format="WebM · VP9/AV1")), False, "WebM: Opus sound there")
     eq(E.needs_vp9_conversion({"formats": [vp9]}, E.Settings(video_format="WebM · VP9/AV1")), False,
        "WebM: a video without sound")
+    # X: a GIF's /video/1 link is refused by yt-dlp ("Media #1 is not a video"): read again as the plain post
+    eq(E._x_without_media("https://x.com/a/status/12/video/1"), "https://x.com/a/status/12", "X link without media")
+    eq(E._x_without_media("https://x.com/a/status/12/video/1#video-2"), "https://x.com/a/status/12#video-2",
+       "X link without media keeps the part")
+    eq(E._x_without_media("https://x.com/a/status/12"), None, "X plain link")
+    eq(E._x_without_media("https://example.com/a/status/12/video/1"), None, "not X")
+    real, asked = E._read_once, []
+
+    def fake(url, *a, **k):
+        asked.append(url)
+        if url.endswith("/video/1"):
+            raise RuntimeError("ERROR: [twitter] 12: Media #1 is not a video")
+        if "status/13" in url:
+            raise RuntimeError("ERROR: [twitter] 13: No video could be found in this tweet")
+        return {"id": "12"}
+    E._read_once = fake
+    try:
+        eq(E._read_now("https://x.com/a/status/12/video/1"), {"id": "12"}, "X GIF link read as the post")
+        eq(asked, ["https://x.com/a/status/12/video/1", "https://x.com/a/status/12"], "X GIF link: two reads")
+        try:
+            E._read_now("https://x.com/a/status/13/video/2")
+            need(False, "X: another error must stay")
+        except RuntimeError as ex:
+            need("No video" in str(ex), "X: another error stays as it is")
+    finally:
+        E._read_once = real
     s = E.Settings(subs_prefs=["en"])
     t = s.copy()
     t.subs_prefs.append("ja")
